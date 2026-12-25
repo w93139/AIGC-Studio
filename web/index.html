@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIGC Studio · 导演工作台</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/library.css">
+<link rel="stylesheet" href="/screening.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到当前工作区</a>
+<div id="shell">
+  <aside id="sidebar" aria-label="工作台导航"></aside>
+  <div id="scrim" hidden></div>
+  <section class="work">
+    <header id="header"></header>
+    <main id="main" tabindex="-1">
+      <div id="headline"></div>
+      <div id="notice" role="alert" hidden></div>
+      <div id="page">
+        <div class="boot" role="status" aria-busy="true"><img src="/logo.svg" alt="">正在读取本机工作台…</div>
+        <noscript>请启用浏览器的 JavaScript 后重新加载工作台。</noscript>
+      </div>
+    </main>
+  </section>
+</div>
+<dialog id="modal" aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="/studio.js"></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+# Only specifically reviewed source paths are eligible for publication.
+# Never force-add ignored paths. Inspect the staged content before publishing.
+/*
+!/.gitignore
+!/AGENTS.md
+!/Codex接口.md
+!/LICENSE
+!/Lucide-LICENSE.txt
+!/README.md
+!/app.py
+!/requirements-sync.txt
+!/sync.py
+!/加密同步.command
+!/加密换机.md
+!/启动 AIGC Studio.command
+!/studio/
+/studio/*
+!/studio/__init__.py
+!/studio/backup.py
+!/studio/db.py
+!/studio/demo.py
+!/studio/github_sync.py
+!/studio/model.py
+!/studio/seeds.py
+!/studio/server.py
+!/studio/snapshot.py
+!/studio/vault.py
+!/web/
+/web/*
+!/web/icons.js
+!/web/index.html
+!/web/library.css
+!/web/library.js
+!/web/logo.svg
+!/web/screening.css
+!/web/studio.js
+!/web/style.css
+!/tests/
+/tests/*
+!/tests/__init__.py
+!/tests/test_backup.py
+!/tests/test_integration.py
+!/tests/test_model.py
+!/tests/test_snapshot.py
+!/tests/test_sync.py
+!/tests/ui.cjs
+!/tests/visual.cjs
