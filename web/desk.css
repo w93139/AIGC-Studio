@@ -250,6 +250,10 @@ details .desk-code{margin-top:8px}
 .desk-consult,.desk-consult *{min-width:0;overflow-wrap:anywhere}
 .desk-consult-search{display:flex;align-items:center;gap:8px;margin:14px 0}
 .desk-consult-search .search{flex:1;max-width:none}
+.desk-consult-tools{display:flex;align-items:center;gap:4px}
+.desk-consult #ask-note:not(:empty){color:var(--accent);margin-bottom:6px}
+.desk-consult>textarea{width:100%;margin:2px 0 10px}
+.desk-consult-list[inert]{opacity:.55}
 .desk-consult-list>.cap{margin:18px 0 6px}
 .desk-consult-list [data-id]{display:grid;align-items:center;text-align:left;grid-template-columns:minmax(0,1fr) minmax(95px,auto) 17px;gap:10px;width:100%;padding:10px 4px;border-top:1px solid var(--line)}
 .desk-consult-list [data-id]:hover{background:var(--tint);color:var(--accent-hover)}
@@ -259,7 +263,8 @@ details .desk-code{margin-top:8px}
 .desk-consult-list .actions,.desk-consult-list .meta:not(:first-child){margin-top:12px}
 @media(max-width:560px){
  .desk-consult-search{display:grid;grid-template-columns:minmax(0,1fr) auto}
- .desk-consult-search [type=reset]{justify-self:start;grid-column:1/-1;padding-inline:0}
+ .desk-consult-tools{grid-column:1/-1;justify-content:space-between;flex-wrap:wrap}
+ .desk-consult-search [type=reset]{padding-inline:0}
  .desk-consult-list [data-id]{grid-template-columns:minmax(0,1fr) 17px;gap:1px 6px}
  .desk-consult-list [data-id] svg{grid-column:2;grid-row:1/3}
  .desk-consult-list [data-id] span{grid-column:1}

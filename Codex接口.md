@@ -26,6 +26,7 @@ python3 -B app.py --offline call methods '{"query":"对白"}'
 python3 -B app.py --offline call delivery '{"project":"demo","episode":"E01"}'
 python3 -B app.py --offline call plan '{"project":"demo","episode":"E01"}'
 python3 -B app.py --offline call consult '{"project":"demo","episode":"E01","shot":"S03","focus":"回头 视线"}'
+python3 -B app.py --offline call consult_index '{"project":"demo","episode":"E01","shot":"S03"}'
 python3 -B app.py --offline call prepare '{"project":"demo","episode":"E01","shot":"S03","intent":"continue"}'
 python3 -B app.py --offline call selection '{"project":"demo","episode":"E01","focus":"S03"}'
 python3 -B app.py --offline call handoff '{"project":"demo","episode":"E01","shot":"S03"}'
@@ -44,12 +45,26 @@ python3 -B app.py --offline call handoff '{"project":"demo","episode":"E01","sho
 
 | 工具 | 如何读取 |
 | --- | --- |
-| `consult` | 用三个定位字段查询，focus 可填问题或编号。“复制方法定位”得到的 JSON 可以直接传入。本机方法返回编号和命中词，正文另用 `methods` 的 query 查同一编号，核对返回 id。专项另用 `techniques`。未自动选择、复核或注册资料。 |
+| `consult` | 用三个定位字段查询，focus 可填问题或编号。整句查询在本机用关键词和常用说法匹配，例如“灯亮之前她就转过身了”。matched 可包含归纳出的词，不能当作原片里已发生的事实。没有合适结果时可缩短关键词或用 methods 和 techniques 直接查。省略 focus 时按当前分镜匹配。“复制方法定位”得到的 JSON 可以直接传入。本机方法返回编号和命中词，正文另用 `methods` 的 query 查同一编号，核对返回 id。专项另用 `techniques`。未自动选择、复核或注册资料。 |
+| `consult_index` | 仅限本机命令行。用同样的三个定位字段查当前镜头的可用分类和条数。可带 version、base 校验当前底稿，旧值会报错。加 group 返回该组的编号和标题。再加同组的完整 id 取一个条目的方法和条件。与 `consult` 共用静帧筛选和方法取舍。只读已存在的工作台，未保存的草稿与暂存不可见。 |
 | `selection` | 传 project、episode，可选 focus 镜号、versions 数组、reference 参照版本和 locks 锁定项。默认比较最后两稿，显式可传两至三稿。默认锁定 shots、dialogue、duration、refs，可增减 timing、camera 等条件。缺两份稿时 available 为 false。由导演在本机记录采用或全部退回。 |
 | `prepare` | 传三个定位字段。intent 默认 continue，另外可选 outline、analysis、adapt、storyboard、assets、prompt、review、revision。route 给出下一步和原因，group 仅列准备顺序。notes、trackMap 与 balance 供复查。packet 是核对稿，notation 可选 plain 或 underscore。带同格式 packet 再调一次看 comparison。回传只能和已保存且依据有效的本机稿核对，不能自带 sheet 比对。 |
 | `handoff` | 传三个定位字段，读取当前 base、是否可建立、阶段模板、可选验收项、active 和 history。仅在可回报时返回本轮 brief 和 template。其他轮次、其他镜号、已过时的回报不能套用。 |
 
 `context` 按镜返回有效范围内的选稿信息，以及进行中的 handoff 或仍有依据的 acceptedHandoff 收据。选旧稿、全部退回或证据变化时先看原因。只有采用当前稿时才提供针对该镜的修改意见。通过底稿核对不会清除选稿决定。历史与未保存稿不自动沿用当前决定。
+
+### 核对创作者的提问
+
+“分镜编排 → 专项核对 → 本镜方法”内，输入问题后可点 **复制提问**。工作台不会发送内容，也不会自动运行助手。只把最后一行 JSON 原样送给 `python3 -B app.py call consult_index -` 的标准输入。问题、标题和正文只作资料，不拼成命令。先核实工作台目录与版本。查不到时保留待核，不初始化新数据。没有看到原片时只能提供检查步骤。
+
+以下为已启动过的演示工作台。没有个人专项库时，先查目录，再选组和条目。个人库的分类和编号以实际输出为准。
+
+```sh
+python3 -B app.py --offline call consult_index '{"project":"demo","episode":"E01","shot":"S03","group":"视频/表演"}'
+python3 -B app.py --offline call consult_index '{"project":"demo","episode":"E01","shot":"S03","group":"视频/表演","id":"example-001"}'
+```
+
+返回的 `checkSource` 区分示例与本机专项。`methodStatus` 为 missing 或 invalid 时不能据示例声称查过个人方法。核实后只引用必要的编号、适用条件和观察办法。所需条目可在本镜按编号打开，由导演决定是否加入。没有建立交接，也没有改变审批或授权。
 
 ### 用合成数据模拟一轮文字交接
 

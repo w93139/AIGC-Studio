@@ -143,12 +143,15 @@ def inspect_workspace(path):
 
 
 class Workspace:
-    def __init__(self, directory, live=True):
+    def __init__(self, directory, live=True, *, create=True):
         directory=_directory(directory)
         self.path=directory/_NAME
         self.live=live
-        directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-        if _identity(self.path, missing=True) is None:
+        if create:
+            directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        else:
+            model.require(self.path.exists(), '找不到工作台数据，请核对本机目录。')
+        if create and _identity(self.path, missing=True) is None:
             # Never open an unrecognized file for initialization. Publish a
             # complete database with no replacement, even on concurrent starts.
             with tempfile.TemporaryDirectory(dir=directory, prefix='.studio-init-') as tmp:

@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parent
 TOOLS=['projects','context','search_docs','catalog','feedback','nominate','memory','experiment',
        'project_create','episode_add','shot_add','job_add','connector','techniques','methods',
        'delivery','plan','comparison','plan_patch','plan_save','breakdown','shots_import','compare_tools',
-       'selection','handoff','handoff_open','handoff_report','prepare','consult']
+       'selection','handoff','handoff_open','handoff_report','prepare','consult','consult_index']
 
 def call(app,tool,x):
     model.require(isinstance(x,dict))
@@ -33,6 +33,8 @@ def call(app,tool,x):
         return preparation.preview(app.editing_view(x),x)
     if tool=='consult':
         return consult.preview(app.editing_view(x),x)
+    if tool=='consult_index':
+        return consult.index(app.editing_view(x),x)
     if tool=='handoff':
         return handoff.preview(app.editing_view(x),x)
     if tool=='selection':
@@ -78,7 +80,8 @@ def main():
         return
     # A preflight on a new machine must leave an empty restore destination empty.
     pure=args.command=='call' and args.tool in ('connector','compare_tools','methods','techniques')
-    app=argparse.Namespace(live=not args.offline) if pure else Workspace(args.data,not args.offline)
+    lookup=args.command=='call' and args.tool=='consult_index'
+    app=argparse.Namespace(live=not args.offline) if pure else Workspace(args.data,not args.offline,create=not lookup)
     if args.command=='call':
         x=json.loads(sys.stdin.read() if args.payload=='-' else args.payload,object_pairs_hook=backup._unique_object)
         print(json.dumps(call(app,args.tool,x),ensure_ascii=False,indent=2))
