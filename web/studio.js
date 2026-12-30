@@ -686,14 +686,18 @@ function renderData(){
  root.innerHTML=`<div class="sources">
  <section><h3>工作台数据</h3><p>项目、审核、文档和偏好保存在本机独立数据库。明文备份包含本地记录和审计，请妥善保管。</p>
  <details><summary>备份范围与恢复方式</summary>
- <p>导出不含奇镜原库、媒体、浏览器位置和登录凭据，手动输入的内容会随备份导出。</p>
+ <p>备份包含已保存的分镜和手填内容，不含暂存、个人方法与专项库、媒体、凭据或奇镜原库。</p>
  <p>在项目目录执行以下命令。请将文件名换成实际文件名，目标目录必须为空或不存在。</p><code>python3 -B app.py restore "工作台.backup.json" "恢复验收"</code></details></section>
  <section><div class="cap"><h3>奇镜快照</h3>${btn('refresh','刷新本机记录','re','small plain')}</div>
  <p>${esc(data.snapshot)}</p><p>只读本机记录，未查询云端进度、余额或退款。</p>
  </section></div>
- <details class="sync-guide"><summary>GitHub 加密换机</summary>
- <p>双击项目里的「加密同步.command」，单独连接你自己的 GitHub 私库。先保管恢复密钥，再上传。换机时先恢复到空目录，核对后再使用。</p>
- <p>同步包括工作台本地记录及单独录入的加密凭据。媒体、奇镜原库和平台登录状态不参与同步。普通 JSON 备份仍是明文。网页不访问 GitHub，也不显示密钥。</p>
+ <details class="sync-guide"><summary>GitHub 加密换机与离线资料包</summary>
+ <p>双击项目里的「加密同步.command」。单独保管原恢复密钥，首次启动新电脑上的工作台前先恢复到空目录。</p>
+ <dl>
+  <dt>工作台与凭据</dt><dd>原电脑选 1 查状态，选 2 加密上传到本人私库。新电脑选 5 导入原密钥，再选 3 恢复、选 1 核对。</dd>
+  <dt>个人方法与专项</dt><dd>原电脑选 12 导出离线资料包，单独带走。新电脑导入密钥后选 13 恢复。两份索引不随私库同步。</dd>
+ </dl>
+ <p>要带走暂存的修改，请先保存分镜。媒体、奇镜原库和平台登录状态需另行处理。网页不连接 GitHub，也不显示密钥。</p>
  </details>
  <section class="activity">
  <div class="bar"><h2>操作记录</h2>

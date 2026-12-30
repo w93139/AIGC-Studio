@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import getpass
 import os
 from pathlib import Path
@@ -73,9 +74,12 @@ def folder_input(prompt):
     value = input(prompt).strip()
     vault.check(value not in {"", "0"}, "已取消。")
     # Accept a path pasted as text or shell-escaped by Finder drag and drop.
-    if value[0] in {"'", '"'} or "\\ " in value:
-        parts = shlex.split(value)
-        vault.check(len(parts) == 1, "只接受一个路径。")
+    if value[0] in {"'", '"'} or ("\\" in value and not Path(value).exists()):
+        try:
+            parts = shlex.split(value)
+        except ValueError:
+            raise ValueError("请重新拖入一个文件或文件夹，检查路径中的引号。") from None
+        vault.check(len(parts) == 1 and parts[0].strip(), "只接受一个路径。")
         value = parts[0]
     return vault.plain_path(Path(value).expanduser().absolute())
 
@@ -127,6 +131,28 @@ def execute(args):
     raise ValueError("未知操作。")
 
 
+def menu_library(args, exporting):
+    library = ROOT / "local"
+    print("个人方法与专项", library)
+    print("仅在本机处理两份资料索引。请将资料包和原恢复密钥分开保管。")
+    if exporting:
+        destination = folder_input("将项目外的保存文件夹拖入此处，回车导出（0 取消） ")
+        vault.check(destination.is_dir(), "请选择已存在的保存文件夹。")
+        package = destination / datetime.now().strftime("AIGC-Studio-Library-%Y%m%d-%H%M%S.fernet")
+    else:
+        vault.check(not library.is_symlink() and (not library.exists() or
+                    (library.is_dir() and not any(library.iterdir()))),
+                    "本机已有资料或目标不可用。请保留原目录，在新副本中恢复。")
+        package = folder_input("将离线资料包 .fernet 拖入此处，回车恢复（0 取消） ")
+    options = argparse.Namespace(action="library-export" if exporting else "library-restore",
+                                 data=args.data, key=args.key, library=library, file=package)
+    print(execute(options))
+    if exporting:
+        print("离线资料包", package)
+    else:
+        print("请重新打开分镜编排中的“专项核对”，查看本镜方法。")
+
+
 def menu(args):
     interactive()
     while True:
@@ -135,11 +161,15 @@ def menu(args):
         print("1  检查同步状态        2  加密并上传        3  恢复到空目录")
         print("4  首次生成恢复密钥    5  导入原恢复密钥    6  录入 API 值")
         print("7  列出凭据名称        8  删除本机凭据      9  切换数据目录")
-        print("10 复制一项凭据        11 在 Finder 定位密钥  0  退出")
+        print("10 复制一项凭据        11 在 Finder 定位密钥")
+        print("12 导出离线资料包      13 恢复离线资料包     0  退出")
         code = input("选择操作 ").strip()
         if code in {"0", ""}:
             return
         try:
+            if code in {"12", "13"}:
+                menu_library(args, code == "12")
+                continue
             if code == "11":
                 vault.check(sys.platform == "darwin" and args.key.is_file(),
                             "只能在 Mac 上定位已有的恢复密钥。")

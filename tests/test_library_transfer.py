@@ -1,6 +1,7 @@
 """Synthetic libraries and disposable keys. Never touch the user's library or GitHub."""
 from copy import deepcopy
 import json
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -128,6 +129,61 @@ class LibraryTransferTests(unittest.TestCase):
         self.assertIn("未联网", sync.execute(args))
         self.assertFalse(args.data.exists())
         self.assertEqual(transfer._load(self.target), fixture())
+
+    def run_menu(self, root, replies):
+        args = SimpleNamespace(action="menu", data=self.root / "unused", key=self.key, owner=None)
+        output = StringIO()
+        with patch.object(sync, "ROOT", root), patch.object(sync, "interactive"), \
+                patch("builtins.input", side_effect=[*replies, "0"]), patch("sys.stdout", output):
+            sync.menu(args)
+        self.assertEqual(args.action, "menu")
+        self.assertFalse(args.data.exists())
+        value = output.getvalue()
+        self.assertNotIn(self.key.read_text().strip(), value)
+        self.assertNotIn("水珠", value)
+        return value
+
+    def test_finder_escaped_parentheses_without_spaces(self):
+        path = self.root / "测试(备份)"
+        path.mkdir()
+        escaped = str(path).replace("(", "\\(").replace(")", "\\)")
+        with patch("builtins.input", return_value=escaped):
+            self.assertEqual(sync.folder_input("路径"), path)
+
+    def test_menu_roundtrip_with_finder_paths_and_no_remote(self):
+        machine = self.root / "本机"
+        machine.mkdir()
+        self.source.rename(machine / "local")
+        folder = self.root / "带 走"
+        folder.mkdir()
+        text = self.run_menu(machine, ["12", str(folder).replace(" ", "\\ ")])
+        self.assertIn("未上传", text)
+        package, = folder.iterdir()
+        self.assertEqual(package.suffix, ".fernet")
+        self.assertIn(str(package), text)
+        self.assertNotIn("水珠".encode(), package.read_bytes())
+        other = self.root / "新机"
+        other.mkdir()
+        result = self.run_menu(other, ["13", '"' + str(package) + '"'])
+        self.assertIn("未联网", result)
+        self.assertEqual(transfer._load(other / "local"), fixture())
+        self.assertIn("本机已有资料", self.run_menu(other, ["13"]))
+        self.assertEqual(transfer._load(other / "local"), fixture())
+
+    def test_menu_cancel_missing_pack_and_wrong_target_do_not_initialize_workspace(self):
+        machine = self.root / "new"
+        machine.mkdir()
+        for steps, note in ((["12", "0"], "已取消"), (["13", "0"], "已取消"),
+                            (["12", str(self.package)], "保存文件夹"),
+                            (["13", str(self.package)], "未找到"),
+                            (["12", str(self.root)], "未找到")):
+            with self.subTest(label=note):
+                self.assertIn(note, self.run_menu(machine, steps))
+                self.assertEqual(list(machine.iterdir()), [])
+                self.assertEqual(list(self.root.glob("*.fernet")), [])
+        (machine / "local").symlink_to(self.root / "absent")
+        self.assertIn("目标不可用", self.run_menu(machine, ["13"]))
+        self.assertFalse((self.root / "absent").exists())
 
     def test_cli_parsing_new_and_empty_targets(self):
         self.target.mkdir(mode=0o700)
