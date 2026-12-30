@@ -3,7 +3,7 @@ from __future__ import annotations
 
 
 def sources(row):
-    keys = [r["key"] for r in row["refs"]]
+    keys = [r["key"] for r in (*row["refs"], *row.get("media", []))]
     if row["target"] and row["target"] not in keys:
         keys.append(row["target"])
     return keys

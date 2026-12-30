@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import math
 from .seeds import DOCS
-from . import directing, delivery
+from . import directing, delivery, handoff, selection
 from .reviews import ReviewIndex
 
 DEFAULT = dict(image="GPT Image 2.5", video="HappyWan", executor="Codex")
@@ -21,12 +21,13 @@ CATALOG = [dict(type=t, name=n, status=s, detail=d) for t,n,s,d in [
     ("视频","Seedance 2.5","仅配置","视频备选，分辨率与费用须另行核对。"),
     ("视频","Seedance 2.0","仅配置","视频备选，参考模式及规格在执行前核对。"),
 ]]
-TYPES = {'storyboard','video','face','scene','character','turnaround','effect','prop','scene_view','expression','image'}
+TYPES = {'storyboard','video','face','scene','character','turnaround','effect','prop','scene_view','expression','image',
+         'video_ref','audio'}
 LABELS = dict(project_create='新建本地项目', episode_add='新增剧集', shot_add='新增镜头', job_add='登记素材版本',
               choice='本地选版', feedback='记录镜头审核', nominate='提交经验候选', decide='审核经验', reuse='引用经验',
               doc_save='保存私有文档', doc_restore='回退私有文档', prefs='修改项目偏好',
               memory='添加项目记忆', experiment='记录对照实验', export='导出本地备份',
-              shots_import='导入分镜稿', **directing.ACTIONS)
+              shots_import='导入分镜稿', **directing.ACTIONS, **handoff.ACTIONS, **selection.ACTIONS)
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
@@ -69,8 +70,11 @@ def make_project(title, mode, budget, episode):
     return dict(id='local-'+uid(), title=title, mode=mode, budget=budget, updated=now(),
                 source='local', state='local', episodes=[dict(id=uid(),title=episode,shots=[])], jobs=[], **details())
 
+def asset_kind(role):
+    return {'video':'video','video_ref':'video','audio':'audio'}.get(role,'image')
+
 def job(key, label, role, refs, model, cost, prev=None, review=None, phase='done'):
-    return dict(key=key,label=label,kind='video' if role=='video' else 'image',assetType=role,
+    return dict(key=key,label=label,kind=asset_kind(role),assetType=role,
                 model=model,phase=phase,review=review,decision=None,refs=refs,revisionOf=prev,
                 estimated=cost, reserve=cost if phase!='done' else 0)
 
@@ -136,7 +140,8 @@ def summarize(p):
     for j in jobs:
         reasons=[]
         if j['phase']!='done': reasons.append('等待原任务结果')
-        elif j['review']!='pass': reasons.append('需返修' if j['review']=='revise' else '待画面审核')
+        elif j['review']!='pass': reasons.append('需返修' if j['review']=='revise' else
+                                                 '待声音审核' if j['kind']=='audio' else '待画面审核')
         if j['key'] in replaced: reasons.append('已有返工版本')
         if j.get('localChoice')=='reject': reasons.append('本地已否决')
         for ref in j['refs']:
@@ -150,7 +155,7 @@ def summarize(p):
             s['needs']=list(dict.fromkeys(ref for j in assigned for ref in j['refs']))
             reasons=[j['label']+' · '+r for j in assigned for r in j['reasons']]
             if not assigned: reasons.append('尚未登记素材')
-            elif p['mode']=='production' and not any(j['kind']=='video' for j in assigned): reasons.append('尚未登记视频')
+            elif p['mode']=='production' and not any(delivery.output_video(j) for j in assigned): reasons.append('尚未登记视频')
             s['reasons']=reasons
 
 def capability_catalog(report):
@@ -188,6 +193,10 @@ def delivery_report(view, query):
 def overview(view):
     """Full revision history is fetched only for the selected episode."""
     for p in view['projects']:
+        if p.get('handoffs'):
+            p['activeHandoffs']=handoff.overview(p)
+        p.pop('handoffs',None)
+        p.pop('selections',None)
         p['planVersions']={k:len(v) for k,v in p.pop('plans',{}).items()}
         for ep in p['episodes']:
             stages=delivery.summarize(p,ep['id'])
@@ -226,13 +235,25 @@ def context(view, query):
     plan = directing.for_context(p,e,query.get('shot')) if e else None
     if query.get('shot'):
         s=shot_of(p,query)
+        if p.get('selections') and not p['readonly']:
+            choice=selection.for_context(p,e,s['id'])
+            if choice:
+                result['selection']=choice
+                selection.align_plan(plan, choice)
+        if p.get('handoffs') and not p['readonly']:
+            current=handoff.for_context(p,e,s['id'])
+            if current:
+                result['handoff']=current
+            elif accepted:=handoff.latest_accepted(p,e,s['id']):
+                result['acceptedHandoff']=accepted
         by_key={j['key']:j for j in p['jobs']}
         keys=set(s['jobs'])
         # The shot can share a clip with other images and repair targets.
         # Return their exact local versions and upstream context, even across episodes.
         if plan and plan.get("clip"):
             clip = plan["clip"]
-            keys.update(k for k in [*clip["referenceOrder"],*clip["sourceKeys"]] if k in by_key)
+            keys.update(k for k in [*clip["referenceOrder"],*clip["sourceKeys"],
+                        *(key for order in clip.get("mediaOrder",{}).values() for key in order)] if k in by_key)
         pending=list(keys & set(by_key))
         while pending:
             for key in by_key[pending.pop()].get('refs',[]):
@@ -292,6 +313,10 @@ def mutate(state, snap, action, x, actor):
             p['updated']=t
         if action in directing.ACTIONS:
             ident,desc=directing.write(p,meta if external else p,action,x,actor,t)
+        elif action in handoff.ACTIONS:
+            ident,desc=handoff.write(p,meta if external else p,action,x,actor,t)
+        elif action in selection.ACTIONS:
+            ident,desc=selection.write(p,meta if external else p,action,x,actor,t)
         elif action=='shots_import':
             ident,desc=directing.import_text(p,x,actor,t)
         elif action=='prefs':
@@ -341,6 +366,11 @@ def mutate(state, snap, action, x, actor):
                 require(prev not in refs,'返修不能再依赖将被替换的版本')
             desc=string(x,'label',80)
             p['jobs'].append(job(ident,desc,role,refs,string(x,'model',80,True) or None,amount(x,'estimated'),prev))
+            if x.get('sourceSeconds') is not None:
+                duration=x['sourceSeconds']
+                require(role in ('video','audio','video_ref') and type(duration) in (int,float)
+                        and 0<duration<=86400 and math.isfinite(duration),'请核对音视频原件的时长。')
+                p['jobs'][-1]['sourceSeconds']=duration
             s['jobs'].append(ident)
         elif action=='choice':
             require(actor=='导演' and p['source']!='qijing','仅可在本机项目内选版')

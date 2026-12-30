@@ -2,6 +2,7 @@ import {icon} from './icons.js'
 import {renderDirector,openBreakdown,openChecks} from './director.js'
 import {openMethods} from './methods.js'
 import {renderLibrary} from './library.js'
+import {openHandoff,taskLabel} from './desk.js'
 
 const $=s=>document.querySelector(s)
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -19,13 +20,13 @@ const chip=(name,cls='')=>`<span class="chip ${cls}">${esc(name)}</span>`
 const lines=(obj)=>`<dl>${Object.entries(obj).filter(([,v])=>v).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
 const names={shots:'镜头工作台',director:'分镜编排',assets:'素材与版本',feedback:'审核中心',experience:'经验库',docs:'技能与知识库',memory:'项目笔记',catalog:'能力与偏好',data:'数据与审计'}
 const modes={legacy:'旧版任务',production:'正式制作',explore:'概念探索',unknown:'模式未知'}
-const roles={storyboard:'分镜',video:'视频',face:'定脸',scene:'场景',character:'定妆',turnaround:'三视图',effect:'特效',prop:'道具',scene_view:'换机位',expression:'表情',image:'图片'}
+const roles={storyboard:'分镜',video:'视频',face:'定脸',scene:'场景',character:'定妆',turnaround:'三视图',effect:'特效',prop:'道具',scene_view:'换机位',expression:'表情',image:'图片',video_ref:'参考视频',audio:'参考音频'}
 const phases={done:'已完成',pending:'在途',failed:'失败',planned:'计划中',unknown:'结果未知',retired:'已停用',submitting:'提交中',saving:'保存中'}
 const choices={reset:'已失效',approve:'已选定',reject:'已否决',superseded:'已替换'}
 const stateNames={pending:'待审批',approved:'已通过',revoked:'已撤销',rejected:'已拒绝'}
 let historyFilter='全部版本', assetState='', expKind='', auditScope='project', auditQuery='', reviewQuery='', reviewState='', pickId='',writing=false, reading=false, returnPoint, discardNext, dirty=false
 let reviewingDelivery=false,deliveryFilter=''
-let staleWrite=false,disposeDirector,editFeedback,editorPart='frame',inspectorPart='prompt'
+let staleWrite=false,disposeDirector,editFeedback,adoption,editorPart='frame',inspectorPart='prompt'
 const layout=matchMedia('(max-width:980px)')
 const narrow=matchMedia('(max-width:800px)')
 const side=$('#sidebar')
@@ -61,7 +62,7 @@ async function request(path,body){
   const headers=scopeKey?{'X-Studio-Scope':scopeKey}:{}
   res=await fetch(path,body?{method:'POST',headers:{...headers,'Content-Type':'application/json','X-Studio':'local'},body:JSON.stringify(body)}:{headers})
  }catch{
-  if(['/api/plan','/api/breakdown','/api/comparison'].includes(path))throw new Error('暂时无法连接本机服务，本次预览没有写入。请保留输入，连接恢复后重试。')
+  if(['/api/plan','/api/breakdown','/api/comparison','/api/prepare','/api/handoff','/api/selection','/api/consult'].includes(path))throw new Error('暂时无法连接本机服务，本次预览没有写入。请保留输入，连接恢复后重试。')
   throw new Error(body?'无法确认是否已保存。请保留内容并核对本机记录，避免重复提交。':'连接不到本机服务。请检查启动窗口后重试。')
  }
  if(!res.ok)throw new Error((await res.json().catch(()=>({}))).error||'本机返回错误，请重新读取。')
@@ -73,8 +74,9 @@ const refocus=target=>target?.focus({preventScroll:true})
 function blurredButton(){
  const el=document.activeElement
  if(!el||el.closest('dialog'))return
- const {act,val,nav}=el.dataset
- const selector=nav?'[data-nav="'+nav+'"]':act?'[data-act="'+act+'"]'+(val===undefined?':not([data-val])':'[data-val="'+CSS.escape(val)+'"]'):null
+ const {act,val,nav,dir,key}=el.dataset
+ const selector=nav?'[data-nav="'+nav+'"]':dir?'[data-dir="'+dir+'"][data-key="'+CSS.escape(key||'')+'"]':
+   act?'[data-act="'+act+'"]'+(val===undefined?':not([data-val])':'[data-val="'+CSS.escape(val)+'"]'):null
  const index=selector?[...document.querySelectorAll(selector)].indexOf(el):-1
  return ()=>{
   if(el.isConnected)return el
@@ -158,6 +160,8 @@ function selected(){
 const job=k=>p.jobs.find(j=>j.key===k)
 const modelName=j=>j.imported?'本地参考图':j.model||'模型未知'
 const jobLabel=j=>j.imported?'导入图片':roles[j.assetType]||roles[j.kind]||'素材'
+const mediaIcon=j=>icon(j.kind==='audio'?'play':j.kind==='video'?'video':'image')
+const principal=versions=>versions.findLast(j=>!['audio','video_ref'].includes(j.assetType))||versions.at(-1)
 const sourceName=x=>x.source==='qijing'?'奇镜快照':x.source==='demo'?'演示项目':'本地项目'
 const editable=()=>p.source!=='qijing'
 const isVerifiable=j=>!!j&&j.phase==='done'&&!j.needsWriteBack&&j.artifactKnown!==false&&(!j.progress||j.progress==='done')
@@ -237,8 +241,8 @@ function render(){
  if(['docs','memory','catalog'].includes(page))return renderLibrary(page,root,designContext())
  if(page==='director'){
   document.body.classList.add('directing')
-  disposeDirector=renderDirector(root,designContext(),{part:editorPart,side:inspectorPart,feedback:editFeedback})
-  editFeedback=null
+  disposeDirector=renderDirector(root,designContext(),{part:editorPart,side:inspectorPart,feedback:editFeedback,adoption})
+  editFeedback=null;adoption=null
   return
  }
  if(page==='assets')renderAssets()
@@ -249,6 +253,8 @@ function render(){
 }
 function designContext(){
  return {data,project:p,episode:e,shot:s,esc,date,toast,request,mutate,icon,empty,guard,btn,tool,status,show,modal,jobStatus,
+  current:designContext,
+  editShot:(id,receipt)=>guard(()=>{sid=id;filter='all';adoption=receipt;editorPart='frame';inspectorPart='prepare';route('director')}),
   openCheck:(id,back)=>openChecks(designContext(),{id,back}),
   changeDraft:value=>{dirty=value},busy:()=>writing||reading||staleWrite,
   selectShot:id=>{sid=id;filter='all';tab='tree';selected()},
@@ -313,8 +319,8 @@ function renderShots(){
  }
  const at=group.indexOf(s)
  const active=s.jobs.map(job).filter(j=>j?.active)
- const latest=active.at(-1)
- const finished=active.filter(reviewable).at(-1)
+ const latest=principal(active)
+ const finished=principal(active.filter(reviewable))
  const reviewAction=!p.readonly&&finished?btn('review',finished===latest?'记录审核':'审核已完成版本','pen','primary small',finished.key):''
  const step=(i,label,glyph)=>`<button class="tool" data-act="step" data-val="${esc(group[at+i]?.id)}" aria-label="${label}" title="${label}" ${group[at+i]?'':'disabled'}>${icon(glyph)}</button>`
  const picker=`<label class="file-pick" title="临时查看本机图片或视频">${icon('folder')}<span>本机预览</span><input id="screenFile" type="file" accept="image/*,video/*" aria-label="在此镜临时预览本机媒体"></label>`
@@ -326,7 +332,7 @@ function renderShots(){
  <div class="left">${s.id!=='@unassigned'?`<span class="sid" title="${esc(s.id)}">${esc(s.id)}</span>`:''}<h2>${esc(title)}</h2>${s.scale?`<small class="scale">${esc(s.scale)}</small>`:''}${status(...shotStatus(s))}${tool('handoff','查看 Codex 镜头定位','copy')}</div>
  <div class="stepper">${step(-1,'上一镜','arrowLeft')}<span>${at+1} / ${group.length}</span>${step(1,'下一镜','arrowRight')}</div></div>
  <div class="scene"><div class="still">${stage}</div><div class="local-screen" hidden></div></div>
- <div class="frame-tools"><div class="left">${!p.readonly&&s.id!=='@unassigned'?btn('openDirector','分镜编排','film','small plain'):''}<span class="frame-source">${s.art?'演示分镜 · '+esc(s.scale):'未关联媒体'}</span></div><div class="actions">${s.art?picker+tool('expand','放大分镜','expand'):''}</div></div>
+ <div class="frame-tools"><div class="left">${!p.readonly&&s.id!=='@unassigned'?btn('openDirector','分镜编排','film','small plain')+btn('openHandoff',taskLabel(p,eid,sid),'','small plain'):''}<span class="frame-source">${s.art?'演示分镜 · '+esc(s.scale):'未关联媒体'}</span></div><div class="actions">${s.art?picker+tool('expand','放大分镜','expand'):''}</div></div>
  ${s.brief?`<p class="brief">${esc(s.brief)}</p>`:''}</div>
  ${strip}</section>
  <section class="shot-panel" aria-label="本镜版本与审核"><div class="tabs" role="group" aria-label="镜头详情">${tabs.map(([k,v,n])=>toggle('tab',k,v,tab,n)).join('')}</div>
@@ -405,7 +411,7 @@ function tree(reviews){
   const counts=[['完成',j=>j.phase==='done'],['待画审',j=>j.active&&isVerifiable(j)&&!j.review],['在途',j=>j.phase==='pending'],['返工版',j=>j.revisionOf]]
   return '<div class="actions summary">'+counts.map(([k,match])=>chip(k+' '+list.filter(match).length)).join('')+'</div>'+jobList(list)
  }
- const active=list.filter(j=>j.active),current=active.at(-1)
+ const active=list.filter(j=>j.active),current=principal(active)
  const actions=editable()?btn('addJob','登记素材','plus',current?'plain small':'primary'):''
  const action=reviewable(current)?btn('review','记录审核','pen','primary',current.key):''
  const notes=reviews.slice().sort((a,b)=>String(b.at).localeCompare(String(a.at)))
@@ -434,7 +440,7 @@ function tree(reviews){
   if(ref)for(let i=ref.refs.length-1;i>=0;i--)stack.push({key:ref.refs[i],level:level+1})
  }
  const other=all.filter(j=>j.key!==current?.key&&!used.has(j.key))
- const showNode=({ref:j,level,key})=>j?`<button class="node ${level?'indented':''}" title="${esc(j.key+' · '+modelName(j))}" data-act="job" data-val="${esc(j.key)}"><span>${level?'':icon(j.kind==='video'?'video':'image')}${esc(j.label)}</span>${jobStatus(j)}</button>`:`<div class="info">未匹配引用 ${esc(key)}</div>`
+ const showNode=({ref:j,level,key})=>j?`<button class="node ${level?'indented':''}" title="${esc(j.key+' · '+modelName(j))}" data-act="job" data-val="${esc(j.key)}"><span>${level?'':mediaIcon(j)}${esc(j.label)}</span>${jobStatus(j)}</button>`:`<div class="info">未匹配引用 ${esc(key)}</div>`
  const graph=parents.length||other.length?`<section class="graph">
  ${parents.length?`<h3>上游依赖 <small>${parents.length}</small></h3>${parents.map(showNode).join('')}`:''}
  ${other.length?`<h3>其他关联版本 <small>${other.length}</small></h3>${other.map(ref=>showNode({ref})).join('')}`:''}
@@ -443,11 +449,11 @@ function tree(reviews){
  ${links.map(j=>`<p><strong>${esc(j.key)}</strong>　←　${j.refs.map(esc).join(' → ')}</p>`).join('')}</details>`:''}</section>`:''
  const blockers=new Set([...s.reasons,...active.flatMap(j=>j.reasons.map(x=>j.label+' · '+x))])
  const focus=current?jobState(current):['待登记','neutral']
- if(isVerifiable(current)&&!current.review&&focus[1]==='amber')focus[0]='待画面审核'
+ if(isVerifiable(current)&&!current.review&&focus[1]==='amber')focus[0]=current.kind==='audio'?'待声音审核':'待画面审核'
  if(current)blockers.delete(current.label+' · '+focus[0])
  const main=current?`<div class="cap">${status(...focus)}${btn('job','查看版本','chev','small plain',current.key)}</div>
  <div class="current-version"><span>当前版本</span><button data-act="job" data-val="${esc(current.key)}" title="${esc(current.key)}">${esc(versionName(current))}${icon('chev')}</button>
- <span>${current.imported?'素材来源':current.kind==='video'?'视频模型':'图像模型'}</span><b>${esc(current.imported?'本地参考图':current.model||'未知')}</b>
+ <span>${current.imported?'素材来源':current.kind==='video'?'视频模型':current.kind==='audio'?'声音模型':'图像模型'}</span><b>${esc(current.imported?'本地参考图':current.model||'未知')}</b>
  <span>${current.phase==='done'?'本版估计':'本版预留'}</span><b>${fmt(current.phase==='done'?current.estimated:current.reserve)} 积分</b></div>`:''
  return `<section class="current">${main}
  ${blockers.size?`<div class="warning ${current?.phase==='pending'?'waiting':''}">${[...blockers].map(esc).join('<br>')}</div>`:''}
@@ -470,7 +476,7 @@ function jobList(list,places){
   const cost=j.phase==='done'?'估计':'预留'
   const value=fmt(j.phase==='done'?j.estimated:j.reserve)
   return `<button class="job" data-act="job" data-val="${esc(j.key)}">
-   <span class="jobtype">${icon(j.kind==='video'?'video':'image')}${jobLabel(j)}</span>
+   <span class="jobtype">${mediaIcon(j)}${jobLabel(j)}</span>
    <span class="jobmain"><strong><span class="mobile-type">${jobLabel(j)} · </span>${esc(j.label)}</strong><small>${esc(j.key)}${j.revisionOf?'　← '+esc(j.revisionOf):''}</small></span>
    ${places?`<span class="job-place" title="${esc(refs.map(x=>`${x.episode} / ${x.shot} · ${x.title}`).join('、'))}">${esc(context)}</span>`:''}
    <span class="jobmodel">${esc(name)}</span>
@@ -529,7 +535,7 @@ function renderAssets(){
   $('#assetCount').textContent=list.length===p.jobs.length?`共 ${list.length} 个版本`:`显示 ${list.length} / ${p.jobs.length} 个版本`
   $('#assetList').innerHTML=list.length?jobList(list,places):p.jobs.length?
    empty('没有匹配的素材','search','更换搜索词或放宽类型、状态筛选。',btn('clearAssets','清除筛选','','small')):
-   empty('还没有素材','assets',editable()&&s?'可登记已有图片或视频的版本信息，媒体保留在原位置。':editable()?'先在镜头工作台添加镜头。':'当前快照没有登记任何版本。',btn('goto','返回镜头工作台','shots','small','shots'))
+   empty('还没有素材','assets',editable()&&s?'可登记已有图片、视频或音频的版本信息，媒体保留在原位置。':editable()?'先在镜头工作台添加镜头。':'当前快照没有登记任何版本。',btn('goto','返回镜头工作台','shots','small','shots'))
  }
  $('#jobsearch').oninput=ev=>{q=ev.target.value;draw()}
  $('#kind').onchange=ev=>{assetFilter=ev.target.value;draw()}
@@ -554,7 +560,7 @@ function feedbackCard(f){
  const c=p.candidates.find(c=>c.feedback===f.id&&['approved','pending'].includes(c.state))
  const ref=shotRef(f),hold=f.outdatedReason||f.restrictionReason||(!ref.shot||f.shot==='@unassigned'?'未标镜号的素材意见只保留在本地记录中。':'')
  return `<div class="record"><div class="cap"><div class="left">${chip(f.verdict==='pass'?'通过':'返修',f.verdict==='pass'?'green':'red')}<strong>${esc(ref.id)} · ${esc(f.job)}</strong></div><small>${date(f.at)}</small></div>
- <p>${esc(f.note)}</p>${lines({'画面证据':f.evidence,'创作原意':f.intent,'需要保留':f.keep,'具体做法':f.fix})}
+ <p>${esc(f.note)}</p>${lines({'审核证据':f.evidence,'创作原意':f.intent,'需要保留':f.keep,'具体做法':f.fix})}
  ${hold?`<p class="meta">${esc(hold)}</p>`:''}
  <div class="actions">${c?btn('candidate','经验'+shownState(c),'book','small',c.id):!hold&&!p.readonly?btn('nominate','提炼经验','plus','small',f.id):''}${f.verdict==='revise'&&!p.readonly&&!hold?btn('toEdit','拟定返修','edit','small',f.id):''}${btn('origin','定位镜头','locate','small plain',f.id)}</div></div>`
 }
@@ -576,7 +582,7 @@ function candidateCard(c){
  <div class="cap"><div class="left">${chip(candidateKind(c),isSuccess?'green':'red')}<h2>${esc(c.scene)}</h2></div>${status(shownState(c),tone(c))}</div>
  <p class="meta">${esc(ref.title)}　·　${esc(f.job)}　·　${date(c.at)}</p>
  <div class="evidence">
- <div><h3>镜头反馈</h3><p>${esc(a.note)}</p>${lines({'画面证据':a.evidence,'创作原意':a.intent})}</div>
+ <div><h3>镜头反馈</h3><p>${esc(a.note)}</p>${lines({'审核证据':a.evidence,'创作原意':a.intent})}</div>
  ${ref.shot?.art?`<figure><img src="/shot${Number(ref.shot.art)}.webp" alt="${esc(ref.shot.title)}的演示分镜"><figcaption>演示分镜 · 仅供定位</figcaption></figure>`:''}
  </div>
  <div class="finding"><h3>${isSuccess?'可复用做法':'返修建议'}</h3>${lines({'需要保留':a.keep,[isSuccess?'成功做法':'修改方法']:a.fix,'复用范围':scope,'适用条件':c.boundary})}</div>
@@ -710,6 +716,7 @@ function renderData(){
  draw()
 }
 function show(title,html,wide=false){
+ modal.onscroll=null
  if(!modal.open)returnPoint=blurredButton()
  if(url){URL.revokeObjectURL(url);url=null}
  modal.className=wide?'wide':''
@@ -726,11 +733,17 @@ function guard(next){
  show('有尚未保存的修改',`<p>离开后，当前编辑的内容会丢失。</p><div class="buttons">${btn('discard','放弃修改','','danger')}${btn('close','继续编辑','','primary')}</div>`)
  refocus($('#modal [data-act=close].btn'))
 }
+function resumeModalDraft(){
+ $('#abandon').hidden=true
+ const candidates=modal.querySelectorAll('form[data-dirty] :is(input,select,textarea,button):enabled')
+ const field=[...candidates].find(el=>el.getClientRects().length&&!el.closest('[inert]')&&!el.readOnly)
+ field?.scrollIntoView({block:'nearest'})
+ refocus(field||modal.querySelector('[data-act=close]'))
+}
 function closeModal(){
  if(writing)return
  if($('#abandon:not([hidden])')){
-  $('#abandon').hidden=true
-  $('#modal [type=submit]')?.focus()
+  resumeModalDraft()
   return
  }
  if($('#modal form[data-dirty]')){
@@ -817,11 +830,11 @@ function jobDetail(key,back=[]){
  const links=(label,list)=>list.length?`<div class="job-links"><span>${label}</span><div class="actions">${list.map((k,i)=>btn('relatedJob',(label==='引用顺序'?`${i+1}. `:'')+k,'link','small',k)).join('')}</div></div>`:''
  const shots=p.episodes.flatMap(a=>a.shots.filter(b=>b.jobs.includes(key)).map(b=>[a,b]))
  show(j.label,`<div class="left job-summary">${back.length?btn('previousJob','返回上一级','arrowLeft','small plain',back.at(-1)):''}${chip(jobLabel(j))}${jobStatus(j)}</div>
- <div class="job-facts">${lines({'版本':j.key,[j.imported?'来源':'模型']:j.imported?'本地参考图':j.model||'未知','所属镜头':shots.map(([a,b])=>a.title+' / '+(b.id==='@unassigned'?'未标镜号':b.id)).join('、')||'未知','本机任务':phases[j.phase]||'未知','队列状态':j.needsWriteBack?((phases[j.progress]||'未知')+' · 等待画布回填'):'','奇镜上次核对':j.checkedAt?date(j.checkedAt):'','预估积分':fmt(j.estimated),'预留':j.phase!=='done'?fmt(j.reserve):'','画面审核':j.review==='pass'?'通过':j.review==='revise'?'返修':'未记录','本地选版':editable()?(choices[j.localChoice]||'未选定'):'','平台选版':choices[j.decision]||'无确认记录','原因':j.reasons.join('、')})}</div>
+ <div class="job-facts">${lines({'版本':j.key,[j.imported?'来源':'模型']:j.imported?'本地参考图':j.model||'未知','所属镜头':shots.map(([a,b])=>a.title+' / '+(b.id==='@unassigned'?'未标镜号':b.id)).join('、')||'未知','本机任务':phases[j.phase]||'未知','队列状态':j.needsWriteBack?((phases[j.progress]||'未知')+' · 等待画布回填'):'','奇镜上次核对':j.checkedAt?date(j.checkedAt):'','预估积分':fmt(j.estimated),'预留':j.phase!=='done'?fmt(j.reserve):'',[j.kind==='audio'?'声音审核':'画面审核']:j.review==='pass'?'通过':j.review==='revise'?'返修':'未记录','本地选版':editable()?(choices[j.localChoice]||'未选定'):'','平台选版':choices[j.decision]||'无确认记录','原因':j.reasons.join('、')})}</div>
  ${(j.choices||[]).map(x=>`<p class="meta">${date(x.at)} · ${choices[x.choice]} · ${esc(x.reason)}</p>`).join('')}
  ${links('引用顺序',j.refs)}${links('所影响的下游',downstream.map(x=>x.key))}${links('原版',j.revisionOf?[j.revisionOf]:[])}${links('返工版',p.jobs.filter(x=>x.revisionOf===key).map(x=>x.key))}
  ${shots.length?`<div class="actions jump">${shots.map(([a,b])=>btn('locate',b.id==='@unassigned'?'查看原始分组':a.title+' / '+b.id,'locate','small',JSON.stringify([a.id,b.id]))).join('')}</div>`:''}
- <div class="media-preview"><label for="preview">临时查看本机媒体</label><input type="file" accept="image/*,video/*" aria-label="选择本机媒体" id="preview"><div id="media"></div>
+ <div class="media-preview"><label for="preview">临时查看本机媒体${j.sourceSeconds?' · 原件 '+j.sourceSeconds+' 秒':''}</label><input type="file" accept="image/*,video/*,audio/*" aria-label="选择本机媒体" id="preview"><div id="media"></div>
  <small>仅在当前窗口预览，不上传、不存储。请核对所选文件与版本一致。</small></div>
  <div class="buttons">${editable()&&j.active&&j.phase==='done'?row(j.localChoice!=='reject'?btn('deny','本地否决','','small',key):'',canSelect(j)?btn('pick','本地选定','check','small',key):''):''}${s?.jobs.includes(key)&&editable()&&j.active?btn('revise','登记返工版','plus','',key):''}${s?.jobs.includes(key)&&reviewable(j)?btn('review','记录审核','pen','primary',key):''}</div>`,true)
  modal.dataset.job=key
@@ -830,9 +843,9 @@ function jobDetail(key,back=[]){
   const file=ev.target.files[0];if(!file)return
   if(url)URL.revokeObjectURL(url)
   url=URL.createObjectURL(file)
-  const el=document.createElement(file.type.startsWith('video/')?'video':'img')
+  const el=document.createElement(file.type.startsWith('video/')?'video':file.type.startsWith('audio/')?'audio':'img')
   el.controls=true;el.alt='本机媒体预览'
-  el.onerror=()=>{$('#media').textContent='无法预览该文件，请选择浏览器支持的图片或视频。'}
+  el.onerror=()=>{$('#media').textContent='无法预览该文件，请选择浏览器支持的图片、视频或音频。'}
   el.src=url;$('#media').replaceChildren(el)
  }
 }
@@ -841,9 +854,17 @@ function newJob(prev=''){
  form('登记素材版本',note(e.title+' / '+s.id+' · '+s.title+'。登记已存在的素材，不生成或上传。')+
  (prev?note('返工自 '+prev+'。旧版本会保留，原有下游需核对引用。'):'')+
  `<div class="pair">${field('key','版本编号','例如 S03-v2')}${field('label','素材名称','例如 回望样片')}</div>`+
- select('assetType','类型',original?[[original.assetType,jobLabel(original)]]:Object.entries(roles))+
+ `<div class="pair">${select('assetType','类型',original?[[original.assetType,jobLabel(original)]]:Object.entries(roles))}
+ <label hidden>原件时长 / 秒（可选）<input type="number" step="any" inputmode="decimal" min="0.01" max="86400" name="sourceSeconds" placeholder="用于核对截取范围" disabled></label></div>`+
  `<div class="pair">${field('model','实际模型（可选）','未知可留空',false)}${amount('estimated','估计积分（可选）')}</div>
- <div class="refs"><span>依次选择引用版本</span><div id="chosenRefs"></div><select aria-label="加入引用" id="refSelect"><option value="">选择已登记版本…</option>${p.jobs.filter(j=>j.key!==prev&&j.active).map(j=>`<option value="${esc(j.key)}">${esc(j.key)} · ${esc(j.label)}</option>`).join('')}</select></div>`,'登记版本','job_add',{...coordinate(),revisionOf:prev||null},x=>({...x,refs}))
+ <div class="refs"><span>依次选择引用版本</span><div id="chosenRefs"></div><select aria-label="加入引用" id="refSelect"><option value="">选择已登记版本…</option>${p.jobs.filter(j=>j.key!==prev&&j.active).map(j=>`<option value="${esc(j.key)}">${esc(j.key)} · ${esc(j.label)}</option>`).join('')}</select></div>`,'登记版本','job_add',{...coordinate(),revisionOf:prev||null},x=>{
+  if(x.sourceSeconds)x.sourceSeconds=Number(x.sourceSeconds)
+  else delete x.sourceSeconds
+  return {...x,refs}
+ })
+ const type=$('#modal select[name=assetType]'),duration=$('#modal input[name=sourceSeconds]')
+ type.onchange=()=>{duration.disabled=duration.parentElement.hidden=!['audio','video','video_ref'].includes(type.value)}
+ type.onchange()
  const refs=original?[...original.refs]:[]
  const draw=()=>{
   $('#chosenRefs').innerHTML=refs.map((ref,i)=>`<button type="button" class="btn small" aria-label="移除第 ${i+1} 个引用 ${esc(ref)}">${i+1}. ${esc(ref)} ${icon('close')}</button>`).join('')
@@ -860,12 +881,12 @@ function review(key){
  const target=key||versions.find(j=>j.active)?.key
  form('记录镜头审核',note(e.title+' / '+s.id+' · '+s.title+'。仅记录本地判断，不作平台选版。')+
  select('job','审核版本',versions.map(j=>[j.key,j.label+' · '+j.key+(j.active?'':'（历史）')]),target)+
- select('verdict','画面结论',[['','请选择审核结论'],['revise','需返修'],['pass','通过']])+
+ select('verdict',versions.some(j=>j.kind==='audio')?'审核结论':'画面结论',[['','请选择审核结论'],['revise','需返修'],['pass','通过']])+
  area('note','审核意见','具体哪里符合或偏离了镜头目标？')+
  `<details><summary>补充经验依据（可在提炼时填写）</summary>${experienceFields({})}</details>`,
  '保存审核','feedback',coordinate(),x=>external?{...x,workflowMode:mode,revisionStamp:stamps.get(x.job)}:x)
 }
-const experienceFields=(f,req=false)=>[['evidence','画面证据','版本、时间点和可观察的事实'],['intent','创作原意','希望观众看见或感受到什么'],['keep','保留项','机位、光线、人物状态…'],['fix','修正或成功做法','只改变哪一项，如何复查']].map(([k,t,h])=>f[k]?lines({[t]:f[k]}):area(k,t,h,req)).join('')
+const experienceFields=(f,req=false)=>[['evidence','审核证据','版本、时间点和可观察的事实'],['intent','创作原意','希望观众看见或感受到什么'],['keep','保留项','机位、光线、人物状态…'],['fix','修正或成功做法','只改变哪一项，如何复查']].map(([k,t,h])=>f[k]?lines({[t]:f[k]}):area(k,t,h,req)).join('')
 function nominate(id){
  const f=find(p.feedback,id)
  form('提炼为经验候选',note(f.shot+' / '+f.job+' · '+f.note)+
@@ -1004,7 +1025,7 @@ document.addEventListener('click',async ev=>{
    }
    case 'closeNav':drawer(false);break
    case 'close':closeModal();break
-   case 'keepDraft':$('#abandon').hidden=true;$('#modal form :is(input,select,textarea)').focus();break
+   case 'keepDraft':resumeModalDraft();break
    case 'leaveDraft':modal.close();break
    case 'discard':{
     const next=discardNext;discardNext=null;dirty=false;modal.close();next?.();break
@@ -1012,6 +1033,7 @@ document.addEventListener('click',async ev=>{
    case 'clearProject':$('#projsearch').value='';$('#projsearch').oninput();refocus($('#projsearch'));break
    case 'projects':drawer(false,false);projects();break
    case 'handoff':handoff();break
+   case 'openHandoff':openHandoff(designContext(),coordinate());break
    case 'compareTools':compareTools();break
    case 'copyTools':case 'copyData':
     try{await navigator.clipboard.writeText($('#handoff').value);modal.close();toast(a==='copyTools'?'已复制核对请求':'已复制镜头定位')}
@@ -1075,6 +1097,7 @@ document.addEventListener('change',ev=>{
 modal.addEventListener('cancel',ev=>{ev.preventDefault();closeModal()})
 modal.addEventListener('close',()=>{
  if(modal.open)return
+ modal.onscroll=null
  modal.replaceChildren()
  if(url){URL.revokeObjectURL(url);url=null}
  discardNext=null

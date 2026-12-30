@@ -97,6 +97,16 @@ class BreakdownTests(TestCase):
         self.assertEqual([s["row"]["scene"] for s in result["shots"]], ["场次：海港", "船舱", "场次：海港"])
         self.assertEqual(result["issues"], [])
 
+    def test_five_column_header_keeps_embedded_camera_and_never_reassigns_duration(self):
+        text = ('镜号|景别|画面描述|声音|时长\nS08|近景|镜头向右跟随她起身|脚步|2.25秒\n'
+                '镜号|景别|画面描述|声音|运镜|时长\nS09|中景|走远|风声|拉远|3秒')
+        result = self.clean(text)
+        first, second = (s["row"] for s in result["shots"])
+        self.assertEqual((first["camera"], first["seconds"], first["action"]), ("", 2.25, "镜头向右跟随她起身"))
+        self.assertEqual((second["camera"], second["seconds"]), ("拉远", 3))
+        self.assertIn((1, "warning", "embedded_camera"), issues(result))
+        self.assertFalse(breakdown.preview("S08|近景|起身|脚步|2.25秒")["canImport"])
+
     def test_headerless_rows_and_missing_columns(self):
         result = self.clean('S01｜近景｜抬手｜风吹树梢｜固定｜2s\nS02｜全景｜站定｜脚步｜拉远｜待定')
         self.assertEqual(result['mode'], 'table')

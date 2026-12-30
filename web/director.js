@@ -1,26 +1,28 @@
 import {checkCapability} from './connection.js'
 import {openMethods} from './methods.js'
+import {sourceTypes,sourceRoles,priority as selectors,openHandoff,taskLabel,showPreparation,previewAdoption} from './desk.js'
+import {openSelection} from './selection.js'
 
 const goals={story:'故事分镜',video:'视频提示词',image:'画面设计',revision:'局部返修'}
 const joins={cut:'切镜 · 可合段',continue:'延续动作',tail:'接上一段尾帧',separate:'独立起段'}
-const roles={subject:'角色',look:'造型',place:'场景',prop:'道具',light:'光色',style:'风格',composition:'构图',motion:'动作',start:'首帧',end:'尾帧',other:'其他'}
 const kinds={image:'图片',video:'视频',motion:'动效'}
 const voices={on:'画内对白',off:'画外音',thought:'心声',narration:'旁白'}
+const paces={normal:'自然',slow:'迟缓',quick:'急促'}
+const tempo=x=>x.pace&&x.pace!=='normal'?paces[x.pace]:''
 function voiceText(x){
  const position=x.start==null&&x.end==null?'':'镜内 '+(x.start??'待定')+'–'+(x.end??'待定')+' 秒'
- return [position,[voices[x.kind],x.speaker===voices[x.kind]?'':x.speaker].filter(Boolean).join(' · '),
+ return [position,[voices[x.kind],x.speaker===voices[x.kind]?'':x.speaker,tempo(x)].filter(Boolean).join(' · '),
    x.dialogue?'「'+x.dialogue+'」':'',x.listener?'听者　'+x.listener:''].filter(Boolean).join('　')
 }
 function soundText(r){
- const turn=[r.speaker,r.dialogue?'「'+r.dialogue+'」':'',r.listener?'听者　'+r.listener:''].filter(Boolean).join('　')
+ const turn=[r.speaker,tempo(r),r.dialogue?'「'+r.dialogue+'」':'',r.listener?'听者　'+r.listener:''].filter(Boolean).join('　')
  return [turn,...(r.lines||[]).map(voiceText),r.sound].filter(Boolean).join('\n')
 }
 const verdicts={pending:'待检查',pass:'符合',revise:'需调整',skip:'不适用'}
 const vnames={draft:'草稿',confirmed:'已确认',revoked:'已撤回',stale:'待重核',unsaved:'未保存'}
-const selectors={normal:'主要问题',must:'硬性要求',minor:'细节优化'}
 const fmt=n=>n==null?'待定':n+' 秒'
 const selected=(a,b)=>a===b?' selected':''
-const seconds=new Set(['seconds','actionSeconds','afterSeconds','reactionSeconds','limit','targetSeconds','start','end'])
+const seconds=new Set(['seconds','actionSeconds','afterSeconds','reactionSeconds','limit','targetSeconds','start','end','offset'])
 const requestJSON=async(ctx,url,payload)=>(await ctx.request(url,payload)).json()
 const abandon=ctx=>`<div id="abandon" hidden><strong>有未保存的内容</strong><div class="actions">
  ${ctx.btn('leaveDraft','放弃修改','','small danger')}${ctx.btn('keepDraft','继续编辑','','small primary')}</div></div>`
@@ -96,7 +98,7 @@ export function openBreakdown(ctx){
 export async function openChecks(ctx,options={}){
  const {esc,icon,modal,show}=ctx
  show('专项检查库',`<div class="specialties">
-   <div class="lib-toolbar">${options.add&&!options.back?'<button type="button" class="btn small plain" data-find-method>'+icon('book')+' 按资料找专项</button>':''}${options.back?'<button type="button" class="btn small plain" data-back>'+icon('arrowLeft')+' 返回资料取舍</button>':''}<label class="search">${icon('search')}<input type="search" aria-label="搜索专项" placeholder="搜索对白、接触、光影…" maxlength="150"></label>
+   <div class="lib-toolbar">${options.add&&!options.back?'<button type="button" class="btn small plain" data-find-method>'+icon('book')+' 按资料找专项</button>':''}${options.back?'<button type="button" class="btn small plain" data-back>'+icon('arrowLeft')+esc(options.backLabel||' 返回资料取舍')+'</button>':''}<label class="search">${icon('search')}<input type="search" aria-label="搜索专项" placeholder="搜索对白、接触、光影…" maxlength="150"></label>
    <select aria-label="专项类型"><option value="">全部类型</option></select></div>
    <p class="meta check-count" role="status">正在读取本机检查项…</p>
    <div class="check-list"></div><div class="check-pages"></div>
@@ -161,9 +163,9 @@ export async function openChecks(ctx,options={}){
 
 const limits={scene:120,scale:100,camera:350,action:1500,sound:500,speaker:100,dialogue:1200,
  listener:300,entry:400,exit:400,intent:400,keep:600,fix:600,evidence:600,reason:500,brief:1500,
- extract:500,ignore:500,note:600}
-const parts={frame:'分镜脚本',refs:'参考图',checks:'专项核对',revision:'局部返修'}
-const sides={prompt:'片段提示词',issues:'连戏检查',impact:'影响范围'}
+ extract:500,ignore:500,note:600,owner:100}
+const parts={frame:'分镜脚本',refs:'参考素材',checks:'专项核对',revision:'局部返修'}
+const sides={prompt:'片段提示词',issues:'连戏检查',impact:'影响范围',prepare:'制作核对'}
 const decisions={none:'待决定',adopt:'采纳返修',skip:'不采纳'}
 const time=n=>n==null?'未定':n+'s'
 const activity=plan=>[...plan.change.settings,...plan.change.shots.map(x=>x.shot+' · '+x.fields.join('、'))]
@@ -189,6 +191,7 @@ export function renderDirector(root,ctx,options={}){
  let sid=byId.has(ctx.shot?.id)?ctx.shot.id:shots[0]?.id
  let panel=options.part||'frame',side=options.side||'prompt'
  let sheet,plan,base,source,original,cache={},modified=false,queued=false,warning='',stale=false,writing=false,seq=0,timer
+ let intent='continue'
  const openedMaterials=new Map()
  const materialId=key=>JSON.stringify([sid,key])
  const el=q=>root.querySelector(q)
@@ -250,6 +253,7 @@ export function renderDirector(root,ctx,options={}){
    ${stills?'':`<span>${plan.totalSeconds==null?'已排 '+plan.knownSeconds+' 秒，尚未排完':fmt(plan.totalSeconds)}${sheet.targetSeconds?' / 目标 '+sheet.targetSeconds+' 秒':''}</span>`}
    ${!editable?'<span>分镜保存在本机</span>':''}</div>
    <div class="actions"><span class="dir-mobile-state" role="status">${esc(tools.querySelector('.dir-state')?.textContent||'')}</span>${blocked.size?action('issues',blocked.size+' 镜待补','alert','plain small needs'):''}
+    ${action('selection','选稿','','small plain')}
     ${action('point',hasPoint?'查看暂存':'暂存','','small plain'+(hasPoint?' exists':''))}
     ${action('sheet','全剧集分镜表','list','small plain')}</div>`
   target.innerHTML=plan.clips.map(c=>`<div class="dir-segment ${c.id===located.id?'here':''}" role="group" aria-label="${c.id}">
@@ -273,7 +277,7 @@ export function renderDirector(root,ctx,options={}){
  }
  function lineEditor(r){
   const list=r.lines||[],single=!!(r.speaker||r.dialogue||r.listener)
-  const quick=`<div class="dir-pair">${field('speaker','说话人','角色、旁白或心声') }${field('listener','听者反应','视线、动作和停顿')}</div>
+  const quick=`<div class="desk-actors">${field('speaker','说话人','角色、旁白或心声') }${pick('pace','语速',paces)}${field('listener','听者反应','视线、动作和停顿')}</div>
     ${field('dialogue','对白原文','原样填写台词与标点',{line:2})}`
   const sound=()=>`<div class="dir-lines">
     <div class="cap"><h3>逐句编排 · ${list.length} 句</h3>
@@ -286,7 +290,7 @@ export function renderDirector(root,ctx,options={}){
       <legend>第 ${i+1} 句</legend>
       <div class="cap"><div class="left"><b>第 ${i+1} 句</b><span class="cue-time" data-estimate="${i}"></span></div>
        <div class="actions">${iconAction('upLine','上移第 '+(i+1)+' 句','arrowLeft',i,i===0)}${iconAction('downLine','下移第 '+(i+1)+' 句','arrowRight',i,i===list.length-1)}${iconAction('removeLine','移除第 '+(i+1)+' 句','close',i)}</div></div>
-      <div class="cue-person">${pick('kind','声源',voices,at('kind'))}${field('speaker','说话人',line.kind==='narration'?'旁白可留空':'角色名',at('speaker'))}
+      <div class="cue-person desk-cue">${pick('kind','声源',voices,at('kind'))}${field('speaker','说话人',line.kind==='narration'?'旁白可留空':'角色名',at('speaker'))}${pick('pace','语速',paces,at('pace'))}
        ${field('start','起 / 秒','未定',{...at('start'),type:'number'})}${field('end','止 / 秒','未定',{...at('end'),type:'number'})}</div>
       ${field('dialogue','对白原文','逐字保留台词与标点',{...at('dialogue'),line:2})}
       ${field('listener','听者反应','谁听见了，何时有反应',{...at('listener'),line:2})}
@@ -357,7 +361,10 @@ export function renderDirector(root,ctx,options={}){
    const single=!list.length
    list.push({kind:single&&r.speaker==='旁白'?'narration':'on',speaker:single?r.speaker:'',dialogue:single?r.dialogue:'',
     listener:single?r.listener:'',start:null,end:null})
-   if(single)r.speaker=r.dialogue=r.listener=''
+   if(single){
+    if(r.pace)list[0].pace=r.pace
+    delete r.pace;r.speaker=r.dialogue=r.listener=''
+   }
    r.lines=list;update(list.length-1,list.at(-1).speaker?'kind':'speaker')
    return
   }
@@ -372,7 +379,7 @@ export function renderDirector(root,ctx,options={}){
   const single=key==='singleLine'
   if(single&&(list.length!==1||r.dialogue||r.speaker||r.listener))return
   const finish=()=>{
-   if(single)Object.assign(r,{speaker:line.speaker,dialogue:line.dialogue,listener:line.listener})
+   if(single)Object.assign(r,{speaker:line.speaker,dialogue:line.dialogue,listener:line.listener,pace:line.pace||'normal'})
    list.splice(i,1);update(Math.min(i,list.length-1))
   }
   const detail=line.start!=null||line.end!=null||line.kind!=='on'
@@ -398,27 +405,105 @@ export function renderDirector(root,ctx,options={}){
    </div>`
  }
  function references(){
-  const r=row()
-  const list=p.jobs.filter(j=>j.kind==='image'&&!r.refs.some(v=>v.key===j.key))
-   .sort((a,b)=>Number(b.usable)-Number(a.usable)||Number(byId.get(sid).jobs.includes(b.key))-Number(byId.get(sid).jobs.includes(a.key)))
+  const r=row(),used=new Set([...r.refs,...r.media||[]].map(v=>v.key))
+  const current=byId.get(sid).jobs
+  const list=p.jobs.filter(j=>Object.hasOwn(sourceTypes,j.kind)&&(!image()||j.kind==='image')&&!used.has(j.key))
+   .sort((a,b)=>Number(b.usable)-Number(a.usable)||Number(current.includes(b.key))-Number(current.includes(a.key)))
+  const options=Object.entries(sourceTypes).map(([kind,label])=>{
+   const items=list.filter(j=>j.kind===kind).map(x=>[x.key,x.label+' · '+x.key+(x.usable?'':' · 待核对')])
+   return items.length?`<optgroup label="${label}">${optionList(items)}</optgroup>`:''
+  }).join('')
+  const card=(ref,i)=>{
+    const kind=ref.kind||'image',media=kind!=='image',type=sourceTypes[kind]
+    const col=media?'media':'refs',suffix=media?'Media':'Ref',name='参考'+(media?type:'图')+' '+(i+1)
+    const j=jobs.get(ref.key),group=media?`data-media="${i}"`:`data-ref="${i}"`
+    const at=key=>({value:ref[key]??'',group,type:'number'})
+    const span=image()?'':field('start','镜内起 / 秒','整镜',{...at('start')})+field('end','镜内止 / 秒','整镜',at('end'))
+    const owner=field('owner','对应主体',kind==='audio'?'说话人或声源':'角色、场景或物件',{group,value:ref.owner||''})
+    const offset=media?field('offset','原件入点 / 秒','仅作参考',at('offset')):''
+    const timing=`<div class="desk-window">${owner}${span}${offset}</div>`
+    return `<article class="dir-reference" data-source="${kind}"><div class="cap">
+     <div class="left"><strong class="dir-ref-no" data-i="${i}" data-collection="${col}"></strong><b>${esc(j?.label||'版本已不可读')}</b>${j?ctx.jobStatus(j):status('缺失','red')}</div>
+     <div class="actions">${iconAction('up'+suffix,'上移'+name,'arrowLeft',i,i===0)}${iconAction('down'+suffix,'下移'+name,'arrowRight',i,i===r[col].length-1)}${iconAction('remove'+suffix,'移除'+name,'close',i)}</div>
+    </div><div class="dir-ref-source"><code>${esc(ref.key)}${j?.sourceSeconds?' · '+j.sourceSeconds+' 秒':''}</code>${pick('role','作用',sourceRoles[kind],{group,value:ref.role})}</div>
+    ${media?timing:`<details class="desk-image-scope"${ref.owner||!image()&&(ref.start!=null||ref.end!=null)?' open':''}><summary>对应主体${image()?'':'与镜内时间'}</summary>${timing}</details>`}
+    <div class="dir-pair">${field('extract','提取','要保留的具体特征',{value:ref.extract,group,line:2})}${field('ignore','忽略','哪些细节不要带入',{value:ref.ignore,group,line:2})}</div></article>`
+  }
   return `<div class="dir-refs">
-   <div class="dir-add"><select aria-label="选择图片版本" class="dir-available"><option value="">${list.length?'选择已登记的图片版本':'暂无其他图片版本'}</option>${optionList(list.map(x=>[x.key,x.label+' · '+x.key+(x.usable?'':' · 待核对')]))}</select>${action('addRef','加入本镜','plus','small','',true)}</div>
-   <p class="meta">每段从第一张图重新编号，同段复用同一张图时沿用首次编号。${!list.length&&!r.refs.length?'先在镜头工作台登记图片版本。':''}</p>
+   <div class="dir-add"><select aria-label="选择参考素材版本" class="dir-available"><option value="">${list.length?image()?'选择已登记的图片版本':'选择已登记的图片、视频或音频':'暂无其他参考版本'}</option>${options}</select>${action('addRef','加入本镜','plus','small','',true)}</div>
+   <p class="meta">${image()?'画面设计只引用图片。'+(r.media?.length?'已保留的音视频仅在动态分镜中显示。':''):
+    '每段按首次使用给图片、视频、音频分别编号。同段复用沿用原编号。镜内时间留空表示整镜，入点从原件开头起算。'}${!list.length&&!used.size?'请先在镜头工作台登记素材。':''}</p>
    <div class="prop-action" hidden></div>
-   ${r.refs.map((ref,i)=>{
-    const j=jobs.get(ref.key),group=`data-ref="${i}"`
-    return `<article class="dir-reference"><div class="cap">
-     <div class="left"><strong class="dir-ref-no" data-i="${i}"></strong><b>${esc(j?.label||'版本已不可读')}</b>${j?ctx.jobStatus(j):status('缺失','red')}</div>
-     <div class="actions">${iconAction('upRef','上移参考图 '+(i+1),'arrowLeft',i,i===0)}${iconAction('downRef','下移参考图 '+(i+1),'arrowRight',i,i===r.refs.length-1)}${iconAction('removeRef','移除参考图 '+(i+1),'close',i)}</div>
-    </div><div class="dir-ref-source"><code>${esc(ref.key)}</code>${pick('role','作用',roles,{group,value:ref.role})}</div>
-    <div class="dir-pair">${field('extract','提取','用到哪些特征',{value:ref.extract,group,line:2})}${field('ignore','忽略','哪些细节不要带入',{value:ref.ignore,group,line:2})}</div></article>`
-   }).join('')}
+   ${r.refs.map(card).join('')}${image()?'':(r.media||[]).map(card).join('')}
   </div>`
+ }
+ function checkOptions(){
+  const r=row()
+  return {shot:sid,selected:r.checks.map(x=>x.id),context:[r.intent,r.action,r.camera,r.fix,image()?'':soundText(r)].join(' '),
+   add:r.checks.length>=24?null:x=>{
+    if(signal.aborted||row()!==r||r.checks.some(c=>c.id===x.id)||r.checks.length>=24)return
+    cache[x.id]=x;r.checks.push({id:x.id,result:'pending',note:''})
+    mark(0);setPart('checks');el('.dir-checks article:last-of-type select')?.focus()
+   }}
+ }
+ function consult(focus='',top=0){
+  if(queued||warning||stale)return toast('待本次编排核对完成后再查找')
+  const coordinate={...loc,shot:sid,...modified&&{sheet:plan.sheet}}
+  ctx.show('本镜方法 · '+sid,`<section class="desk-consult">
+   <div class="cap"><h3>${esc(byId.get(sid).title)}</h3><small>${esc(e.title)} · ${modified?'当前草稿':plan.version?'v'+plan.version:'初始稿'}</small></div>
+   <form class="desk-consult-search">
+    <label class="search">${icon('search')}<input type="search" aria-label="本镜创作问题" placeholder="如 玻璃反光、对白或手部接触" maxlength="120" value="${esc(focus)}"></label>
+    <button class="btn" type="submit">查找</button>
+    <button class="btn plain" type="reset">按本镜查找</button>
+   </form><div class="desk-consult-list"></div>
+  </section>`,true)
+  const box=modal.querySelector('.desk-consult'),results=box.querySelector('.desk-consult-list')
+  const field=box.querySelector('input'),form=box.querySelector('form')
+  let n=0
+  async function find(){
+   const current=++n,question=field.value.trim()
+   results.innerHTML='<p class="meta" role="status">正在查找本机方法和专项…</p>'
+   const live=()=>!signal.aborted&&current===n&&box.isConnected&&modal.open
+   try{
+    const d=await requestJSON(ctx,'/api/consult',{...coordinate,focus:question})
+    if(!live())return
+    if(d.base!==base)throw Error('本机底稿已有更新。请保留当前输入，核对版本后再查找。')
+    const item=(r,kind)=>`<button type="button" data-suggest="${kind}" data-id="${esc(r.id)}">
+      <div><strong>${esc(r.title)}</strong><small>${esc(r.category||kinds[r.type])} · ${esc(r.id)}${r.selected?' · 已加入':''}</small></div>
+      <span>${esc(r.matched.join(' / '))}</span>${icon('chev')}</button>`
+    const list=(rows,kind)=>rows.map(r=>item(r,kind)).join('')
+    const missing=d.methodStatus!=='ready'
+    results.innerHTML=`<p class="meta">${esc(d.notice)}</p>
+     ${d.checks.length?`<div class="cap"><h3>可加入本镜的专项</h3><small>${esc(d.checkSource)}</small></div>${list(d.checks,'check')}`:''}
+     ${d.methods.length?`<div class="cap"><h3>相关方法与适用范围</h3><small>命中词</small></div>${list(d.methods,'method')}`:''}
+     ${!d.methods.length&&!d.checks.length?empty('没有找到直接关联','search','换一个可观察的动作、声音或物件，或打开完整资料。'):''}
+     ${missing?`<p class="meta">${d.methodStatus==='missing'?'本机未安装个人方法库。':'本机资料索引暂不可读。'}仍可打开专项库。</p>`:''}
+     <div class="actions"><button type="button" class="btn small" data-suggest="check">全部专项</button>
+     ${!missing?'<button type="button" class="btn small" data-suggest="method">全部方法</button>':''}</div>`
+    results.onclick=ev=>{
+     const b=ev.target.closest('[data-suggest]')
+     if(!b||!live())return
+     const id=b.dataset.id,scroll=modal.scrollTop,back=()=>consult(question,scroll)
+     if(b.dataset.suggest==='check')return openChecks(ctx,{...checkOptions(),id,back,backLabel:' 返回本镜方法'})
+     openMethods({...ctx,checkShot:sid,returnToChecks:back,returnLabel:' 返回本镜方法',
+       openCheck:(id,back)=>openChecks(ctx,{...checkOptions(),kind:'',id,back})},{id,open:Boolean(id)})
+    }
+    modal.scrollTop=top;top=0
+   }catch(e){
+    if(live()){
+     results.innerHTML=empty('暂时无法查找','alert',e.message,'<button type="button" class="btn small" data-retry>重试</button>')
+     results.querySelector('[data-retry]').onclick=find
+    }
+   }
+  }
+  form.onsubmit=ev=>{ev.preventDefault();find()}
+  form.onreset=ev=>{ev.preventDefault();field.value='';find()}
+  find()
  }
  function checks(){
   const r=row()
   return `<div class="dir-checks">
-   <div class="cap"><h3>本镜的专项核对</h3>${action('addCheck','从专项库选择','plus','small','',r.checks.length>=24)}</div>
+   <div class="cap"><h3>本镜的专项核对</h3><div class="actions">${action('consult','本镜方法','book','small') }${action('addCheck','从专项库选择','plus','small','',r.checks.length>=24)}</div></div>
    <p class="meta">只核对主动加入的条目。依据与结论仅跟随本镜，不写入全局规则。</p>
    ${r.checks.map((v,i)=>{
     const x=cache[v.id],group=`data-check-index="${i}"`
@@ -443,7 +528,7 @@ export function renderDirector(root,ctx,options={}){
    ${r.feedbackId&&!f?'<p class="problem">原反馈未匹配当前版本。请清除本镜返修，或重新审核后带入新意见。</p>':''}
    ${f?`<blockquote>${esc(f.note)}${f.intent?`<small>原意　${esc(f.intent)}</small>`:''}</blockquote>`:''}
    <div class="dir-pair">${pick('target','返修底版',choices)}${pick('priority','优先级',selectors)}</div>
-   ${field('evidence','画面依据','具体时间点、画面问题或对照版本',{line:2})}
+   ${field('evidence','返修依据','具体时间点、画面或声音问题、对照版本',{line:2})}
    <div class="dir-pair">${field('keep','保留','构图、造型或动作中不能改的部分',{line:3})}${field('fix','只改','明确位置、动作与变化幅度',{line:3})}</div>
    <div class="dir-verdict">${pick('decision','导演取舍',decisions)}${field('reason','取舍理由','不采纳时必填',{line:2})}</div>
    <small>仅已采纳的保留项和修改项会编入提示词。此处不选版，也不会提交返修。</small></div>`
@@ -478,8 +563,8 @@ export function renderDirector(root,ctx,options={}){
  function editor(refocus=false){
   const r=row(),s=byId.get(sid),box=el('.dir-edit')
   box.innerHTML=`<div class="dir-edit-head"><div class="left"><span>${esc(sid)}</span><h2>${esc(s.title)}</h2></div>
-   ${action('toShot','镜头工作台','arrowup','small plain')}</div>
-   ${tabs(parts,panel,'part',{refs:r.refs.length,checks:r.checks.length,revision:reviews().length})}
+   <div class="actions">${action('dispatch',taskLabel(p,e.id,sid),'','small plain') }${action('toShot','镜头工作台','arrowup','small plain')}</div></div>
+   ${tabs(parts,panel,'part',{refs:r.refs.length+(image()?0:r.media?.length||0),checks:r.checks.length,revision:reviews().length})}
    <div class="dir-inputs">${({frame,revision,refs:references,checks})[panel]()}</div>
    <div class="dir-travel">${action('showPreview','查看片段','arrowRight','small')}${action('save','保存分镜','','small primary')}</div>`
   if(matchMedia('(max-width:830px)').matches&&refocus&&box.getBoundingClientRect().top<0)box.scrollIntoView({block:'start'})
@@ -512,9 +597,10 @@ export function renderDirector(root,ctx,options={}){
    prev.textContent=prior?prior.id+' 落幅 · '+(prior.exit||'未填写'):'本集第一镜'
   }
   el('.dir-edit').querySelectorAll('.dir-ref-no').forEach(tag=>{
-   const id=row().refs[Number(tag.dataset.i)]?.key
-   const n=clip()?.refs.find(x=>x.key===id)?.index
-   tag.textContent=queued?'编号中…':n?'@图片'+n:'待核对'
+   const ref=row()[tag.dataset.collection][Number(tag.dataset.i)],kind=ref.kind||'image'
+   const source=kind==='image'?clip()?.refs:clip()?.spans.find(x=>x.shot===sid)?.media
+   const n=source?.find(x=>x.key===ref.key)?.index
+   tag.textContent=queued?'编号中…':n?'@'+sourceTypes[kind]+n:'待核对'
   })
  }
 
@@ -528,18 +614,19 @@ export function renderDirector(root,ctx,options={}){
   const blocked=plan.blockers>0,confirmed=plan.confirmed&& !modified
   const summon=stale||queued||warning
   const state=modified||plan.outdated?'save':plan.stage
-  const advice=blocked?plan.blockers+' 项待补':confirmed?'底稿已确认':state==='review'?'待导演确认':plan.state==='stale'?'依据有变化':'待保存分镜'
+  const revisit=state==='selection'
+  const advice=blocked?plan.blockers+' 项待补':revisit?'待核对选稿':confirmed?'底稿已确认':state==='review'?'待导演确认':plan.state==='stale'?'依据有变化':'待保存分镜'
   const link=blocked?action('issues','查看待补','chev','small'):confirmed?
     action('revoke','撤回确认','','small'):state==='review'?action('confirm','确认底稿','check','small primary'):''
-  return `<div class="dir-step"><div class="cap">${status(advice,blocked?'amber':confirmed?'green':'blue')}
+  return `<div class="dir-step"><div class="cap">${status(advice,blocked||revisit?'amber':confirmed?'green':'blue')}
     ${summon?'':link}</div>
     <p>${esc(stale?'当前草稿基于旧版本，保存前请先核对。':warning?'本次核对未完成，仍显示上次结果。':queued?'正在更新片段与引用顺序…':plan.next)}</p>
-    ${!summon&&confirmed?action('handoff','复制给 Codex','copy','small primary'):''}</div>`
+    ${summon?'':revisit?action('selection','核对选稿','chev','small primary'):confirmed?action('handoff','复制给 Codex','copy','small primary'):''}</div>`
  }
  function prompt(c){
   const active=c.spans.find(v=>v.shot===sid)
   const caption=plan.sheet.goal==='image'?'单张画面':fmt(c.seconds)
-  const bindings=c.refs.map(v=>`<div title="${esc(v.key)}"><b>@图片${v.index}</b><span>${esc(v.label)}</span><code>${esc(v.key)}</code></div>`).join('')
+  const bindings=[...c.refs,...orderedMedia(c)].map(v=>`<div title="${esc(v.key)}"><b>@${sourceTypes[v.kind||'image']}${v.index}</b><span>${esc(v.label)}</span><code>${esc(v.key)}</code></div>`).join('')
   return `<div class="dir-prompt">
    <div class="cap"><h3><code>${c.id}</code>　${caption} · ${c.shots.length} 镜</h3>
     ${action('copy','复制本段','copy','small','',Boolean(queued||warning||stale))}</div>
@@ -551,7 +638,7 @@ export function renderDirector(root,ctx,options={}){
        <p>${esc(span.heading)}</p>
        ${span.parts.map(([label,body])=>label?`<div><em>${esc(label)}</em><span>${esc(body)}</span></div>`:`<p class="dir-dialogue">${esc(body)}</p>`).join('')}
       </section>`).join('')}
-    ${bindings?`<div class="dir-bind"><h4>本段图片顺序</h4>${bindings}</div>`:''}
+    ${bindings?`<div class="dir-bind"><h4>本段${c.mediaOrder?'素材':'图片'}顺序</h4>${bindings}</div>`:''}
     ${warnings(c).map(t=>`<p class="problem">${esc(t)}</p>`).join('')}
    </div>`
  }
@@ -613,12 +700,56 @@ export function renderDirector(root,ctx,options={}){
     <p class="meta">仅标出本地编排影响，不会重跑任何片段，费用和历史素材保持原样。</p>
    </div>`
  }
+ function prepare(){
+  return queued||stale||warning?
+    `<p class="meta" role="status">${queued?'正在更新编排…':'请先核对草稿与本机版本。'}</p>`:
+    '<div class="desk-prepare"></div>'
+ }
+ function stable(){
+  if(modified||queued||warning||stale){toast('请先核对并保存当前分镜，避免覆盖草稿');return false}
+  return !writing&&!ctx.busy()
+ }
+ function selection(){
+  if(stable())openSelection(ctx,loc,sid)
+ }
+ function dispatch(stage){
+  if(stable())openHandoff(ctx,{...loc,shot:sid},stage)
+ }
+ function prepareStep(r){
+  switch(r.action){
+   case 'handoff':dispatch(r.stage);break
+   case 'selection':selection();break
+   case 'save':save();break
+   case 'issue':gotoIssue(r.issue);break
+   case 'revision':setPart('revision',true);break
+   case 'refs':setPart('refs',true);break
+   case 'confirm':confirmVersion();break
+   case 'shot':case 'refresh':ctx.toShot();break
+   case 'issues':showIssues();break
+  }
+ }
  function inspect(reset=false,refocus=false){
   const target=el('.dir-inspect')
   const scroll=reset?0:target.querySelector('.dir-review')?.scrollTop||0
   const c=clip()
   target.innerHTML=`${tabs(sides,side,'side',{issues:plan.issues.length})}
-   <div class="dir-review">${({prompt,issues:issueList,impact})[side](c)}</div>${nextStep()}`
+   <div class="dir-review">${({prompt,issues:issueList,impact,prepare})[side](c)}</div>${side==='prepare'?
+     '<div class="dir-step desk-verify" hidden></div>':nextStep()}`
+  const desk=target.querySelector('.desk-prepare')
+  if(desk){
+   const version=seq
+   showPreparation(ctx,desk,{...loc,shot:sid},plan,{intent,...modified&&{sheet:plan.sheet,rechecks,observedChecks}},{
+    intent:value=>{intent=value;inspect(true);el('.desk-intent select')?.focus({preventScroll:true})},
+    stale:()=>{stale=true;toolbar();inspect()},
+    proceed:prepareStep,selection,select,part:key=>setPart(key,true),
+    balance:change=>{
+     if(version!==seq||!desk.isConnected)return
+     row().seconds=change.seconds
+     sheet.rows.find(r=>r.id===change.fromShot).seconds=change.fromSeconds
+     mark(0);setPart('frame',true);toast('已调入草稿，请核对两镜表演和衔接')
+    }
+   })
+  }
   const viewport=target.querySelector('.dir-review'),current=viewport.querySelector('.dir-verse.current')
   viewport.scrollTop=scroll
   if(reset&&current&&c.shots[0]!==sid&&viewport.scrollHeight>viewport.clientHeight)
@@ -632,6 +763,7 @@ export function renderDirector(root,ctx,options={}){
  function setSide(key,focus=false){side=key;ctx.side(key);inspect(true,focus)}
  function select(id){
   if(!byId.has(id))return
+  if(sid!==id)intent='continue'
   sid=id;ctx.selectShot(id);editor();reel(true);inspect(true)
  }
  function showIssues(){
@@ -753,19 +885,28 @@ export function renderDirector(root,ctx,options={}){
   return `<div class="dir-table" tabindex="0" aria-label="本集分镜，可横向滚动"><table><thead><tr><th>镜号</th><th>景别角度</th><th>画面描述</th>
    ${art?'':'<th>声音与对白</th><th>运镜</th><th>时长</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`
  }
+ function orderedMedia(c){
+  return Object.entries(c.mediaOrder||{}).flatMap(([kind,keys])=>
+    keys.map((key,i)=>({kind,key,label:jobs.get(key)?.label||'未匹配版本',index:i+1})))
+ }
  // Local handoff text contains the exact same ordering as the compiled segments.
  function handoff(){
   const result=[p.title+' / '+e.title+' · '+goals[plan.sheet.goal]+(plan.confirmed?' · 已确认 v'+plan.version:' · 待核对草稿'),
     '项目 '+p.id+'　剧集 '+e.id+'　分镜标记 '+plan.signature,
     '仅作创作资料。未授权平台提交、选版、下载或费用。']
+  if(plan.selection){
+   result.push('选稿　'+plan.selection.notice)
+   for(const ed of plan.selection.edits)result.push([ed.shot+' · '+selectors[ed.priority],'依据　'+ed.evidence,'保留　'+ed.keep,'只改　'+ed.fix].join('\n'))
+  }
   if(plan.issues.length)result.push(plan.issues.map(i=>i.shot+' · '+i.message).join('\n'))
   for(const c of plan.clips){
    const text=[c.prompt]
    if(c.refs.length)text.push('图片顺序\n'+c.refs.map(r=>'@图片'+r.index+'　'+r.key+'　'+r.label).join('\n'))
+   if(c.mediaOrder)text.push('音视频顺序\n'+orderedMedia(c).map(r=>'@'+sourceTypes[r.kind]+r.index+'　'+r.key+'　'+r.label).join('\n'))
    if(c.revisionTargets.length)text.push('返修底版\n'+c.revisionTargets.map((id,i)=>id+'　'+c.sourceKeys[i]).join('\n'))
    for(const id of c.shots){
     const r=plan.sheet.rows.find(x=>x.id===id)
-    if(r.decision==='adopt'){
+    if(c.revisionTargets.includes(id)){
      text.push([id+' · '+selectors[r.priority],'画面依据　'+r.evidence,r.reason&&'导演取舍　'+r.reason].filter(Boolean).join('\n'))
     }else if(r.decision==='skip')text.push(id+' · 不采纳　'+r.reason)
     for(const check of r.checks){
@@ -1049,6 +1190,8 @@ export function renderDirector(root,ctx,options={}){
    case 'settings':showSettings();break
    case 'copyDraft':copy(ctx,JSON.stringify({project:p.id,episode:e.id,sheet},null,2),'分镜草稿');break
    case 'point':points();break
+   case 'selection':selection();break
+   case 'dispatch':dispatch();break
    case 'history':if(modified)toast('请先保存分镜，再查看或恢复历史');else history();break
    case 'confirm':confirmVersion();break
    case 'revoke':confirmVersion(true);break
@@ -1062,23 +1205,29 @@ export function renderDirector(root,ctx,options={}){
    case 'toLine':focusCue(i,'start');break
    case 'toCues':el('.cue-point')?.focus();el('.cue-map')?.scrollIntoView({block:'center'});break
    case 'addRef':{
-    const key=el('.dir-available').value
-    if(!key||r.refs.some(v=>v.key===key))return
-    if(r.refs.length>=64)return toast('本镜已达 64 项，请先合并用途')
-    r.refs.push({key,role:'subject',extract:'',ignore:''})
+    const key=el('.dir-available').value,kind=jobs.get(key)?.kind
+    if(!kind||[...r.refs,...r.media||[]].some(v=>v.key===key))return
+    const media=kind!=='image',list=media?(r.media??=[]):r.refs
+    if(list.length>=64)return toast('此类参考已达 64 项，请先合并用途')
+    list.push({key,role:Object.keys(sourceRoles[kind])[0],extract:'',ignore:'',...media&&{kind,owner:'',offset:null,start:null,end:null}})
     mark(0);editor()
-    const last=el('.dir-reference:last-child select')
-    last?.focus();break
+    el('[data-'+(media?'media':'ref')+'="'+(list.length-1)+'"]')?.focus();break
    }
+   case 'upMedia':case 'downMedia':case 'removeMedia':
    case 'upRef':case 'downRef':case 'removeRef':{
-    const dest=k==='upRef'?i-1:i+1
-    if(k==='removeRef')r.refs.splice(i,1)
-    else r.refs.splice(dest,0,r.refs.splice(i,1)[0])
+    const media=k.endsWith('Media'),list=media?r.media:r.refs,remove=k.startsWith('remove')
+    const dest=remove?i:k.startsWith('up')?i-1:i+1
+    if(!list[i]||!list[dest])return
+    if(remove)list.splice(i,1)
+    else list.splice(dest,0,list.splice(i,1)[0])
+    if(media&&!list.length)delete r.media
     mark(0);editor()
-    el('[data-ref="'+Math.min(k==='removeRef'?i:dest,r.refs.length-1)+'"]')?.focus();break
+    const next=el('[data-'+(media?'media':'ref')+'="'+Math.min(dest,list.length-1)+'"]')
+    if(next)next.focus();else el('.dir-available').focus()
+    break
    }
-   case 'addCheck':openChecks(ctx,{shot:sid,selected:r.checks.map(x=>x.id),context:[r.intent,r.action,r.camera,r.fix,image()?'':soundText(r)].join(' '),
-      add:x=>{if(signal.aborted)return;cache[x.id]=x;r.checks.push({id:x.id,result:'pending',note:''});mark(0);editor();el('.dir-checks article:last-of-type select')?.focus()}});break
+   case 'consult':consult();break
+   case 'addCheck':openChecks(ctx,checkOptions());break
    case 'recheck':{
     if(queued)return
     const id=r.checks[i].id,issue=plan.issues.find(v=>v.shot===sid&&v.code==='check_stale'&&v.id===id)
@@ -1095,10 +1244,11 @@ export function renderDirector(root,ctx,options={}){
  }
  function edit(ev){
   const x=ev.target
+  if(x.closest('.desk-prepare'))return
   if(x.matches('.dir-available')){el('[data-dir=addRef]').disabled=!x.value;return}
-  const {field:k,ref,checkIndex,line}=x.dataset
+  const {field:k,ref,media,checkIndex,line}=x.dataset
   if(!k||writing)return
-  const r=row(),target=line!=null?r.lines[Number(line)]:ref!=null?r.refs[Number(ref)]:checkIndex!=null?r.checks[Number(checkIndex)]:r
+  const r=row(),target=line!=null?r.lines[Number(line)]:ref!=null?r.refs[Number(ref)]:media!=null?r.media[Number(media)]:checkIndex!=null?r.checks[Number(checkIndex)]:r
   if(checkIndex!=null)forget(sid,target.id)
   target[k]=seconds.has(k)?(x.value===''?null:Number(x.value)):x.value
   mark()
@@ -1132,6 +1282,14 @@ export function renderDirector(root,ctx,options={}){
    if(feedback&&!row().target&&!row().keep&&!row().evidence&&!row().fix){populate(feedback);mark(0)}
    editor();repaint(true);inspect(true);discoverPoint()
    if(feedback&&row().feedbackId!==feedback.id)takeNote(feedback)
+   if(options.adoption)previewAdoption(ctx,{...loc,shot:sid},options.adoption,plan,row(),limits,
+    (key,value)=>{
+     if(signal.aborted||modified||queued||stale||warning)return
+     row()[key]=value;mark(0);setPart('frame')
+     const input=el('[data-field="'+key+'"]')
+     input?.focus();input?.scrollIntoView({block:'center'})
+     toast('已带入草稿，保存前请核对原意与衔接')
+    },signal)
    on(tools,'click',actions);on(root,'click',actions);on(root,'input',edit)
    on(document,'keydown',keydown);on(window,'resize',keepVisible)
   }catch(err){

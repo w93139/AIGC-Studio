@@ -4,14 +4,15 @@ import hashlib
 import json
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
-from . import demo, model, directing, techniques, connector, methods, comparison, drafts
+from . import demo, model, directing, techniques, connector, methods, comparison, drafts, backup, handoff, selection, preparation, consult
 
 WEB=Path(__file__).resolve().parents[1]/'web'
 TYPES={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.webp':'image/webp','.svg':'image/svg+xml'}
 JSON='application/json; charset=utf-8'
 FILES={'index.html','logo.svg','style.css','library.css','screening.css','studio.js','library.js','icons.js',
-       'director.js','director.css','connection.js','methods.js','methods.css'}
+       'director.js','director.css','connection.js','methods.js','methods.css',
+       'desk.js','desk.css','selection.js'}
 BOARDS={f'shot{i}.webp':i for i in range(1,7)}
 
 def scope(app):
@@ -68,10 +69,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(dict(error='工作台目录、模式或程序已更换。为避免写错数据，请保留输入后重载页面。'),409)
         url=urlsplit(self.path)
         app=self.server.studio
-        if self.command=='POST' and url.path in ('/api/action','/api/plan','/api/breakdown','/api/comparison','/api/draft'):
+        if self.command=='POST' and url.path in ('/api/action','/api/plan','/api/breakdown','/api/comparison',
+                                                 '/api/draft','/api/handoff','/api/selection','/api/prepare','/api/consult'):
             size=int(self.headers.get('Content-Length','0'))
             model.require(0<size<=2*1024*1024,'请求内容大小超出限制，请分集处理')
-            msg=json.loads(self.rfile.read(size).decode())
+            msg=json.loads(self.rfile.read(size).decode(),object_pairs_hook=backup._unique_object)
+            if url.path=='/api/prepare':
+                return self.send(preparation.preview(app.editing_view(msg),msg))
+            if url.path=='/api/consult':
+                return self.send(consult.preview(app.editing_view(msg),msg))
+            if url.path=='/api/selection':
+                return self.send(selection.preview(app.editing_view(msg),msg))
+            if url.path=='/api/handoff':
+                return self.send(handoff.preview(app.editing_view(msg),msg))
             if url.path=='/api/draft':
                 return self.send(drafts.manage(app,msg))
             if url.path=='/api/comparison':

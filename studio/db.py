@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import time
-from . import model, snapshot, backup, directing
+from . import model, snapshot, backup, directing, handoff, selection
 
 
 _NAME = 'studio.sqlite3'
@@ -213,6 +213,13 @@ def validate_restore(blob):
             model.require(assert_local and not p['id'].startswith('qj-') and p['episodes'])
             model.summarize(p)
             directing.validate(p.get('plans',{}))
+            handoff.validate(p.get('handoffs',[]),p['id'],p)
+            selection.validate(p.get('selections',{}),p.get('plans',{}),p['id'])
+            for j in p['jobs']:
+                model.require(j.get('assetType') in model.TYPES and j.get('kind')==model.asset_kind(j['assetType']))
+                if 'sourceSeconds' in j:
+                    model.require(j.get('kind') in ('video','audio') and type(j['sourceSeconds']) in (int,float)
+                                  and 0 < j['sourceSeconds'] <= 86400)
             model.require(set(p.get('plans',{})) <= {e['id'] for e in p['episodes']})
             for k in model.details():
                 model.require(type(p[k])==type(model.details()[k]))
@@ -220,8 +227,10 @@ def validate_restore(blob):
                 model.find(p['feedback'],c['feedback'])
                 model.require(c['scope'] in ('episode','project') and c['state'] in ('pending','approved','revoked','rejected'))
         for ident,meta in raw['annotations'].items():
-            model.require(ident.startswith('qj-') and set(meta)-{'plans'}==set(model.details()))
+            model.require(ident.startswith('qj-') and set(meta)-{'plans','handoffs','selections'}==set(model.details()))
             directing.validate(meta.get('plans',{}))
+            handoff.validate(meta.get('handoffs',[]),ident)
+            selection.validate(meta.get('selections',{}),meta.get('plans',{}),ident)
         for doc in raw['docs']:
             model.require(doc['versions'] and doc['kind'] in ('skill','knowledge'))
             for n,v in enumerate(doc['versions'],1):

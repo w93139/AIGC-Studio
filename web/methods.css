@@ -37,12 +37,16 @@ dialog.wide:has(.methods-root){max-width:min(calc(100% - 28px),900px)}
 .methods-root .md-list button:focus-visible,.methods-root .md-checks button:focus-visible{outline-offset:-2px}
 .methods-root .md-detail{border-left:1px solid var(--line);padding:var(--s5) var(--s2) var(--s3) var(--s6)}
 .methods-root .md-back{display:none}
+.methods-root .md-nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .methods-root .md-meta{flex-wrap:wrap}
 .methods-root .md-meta span{font-weight:var(--medium);color:var(--accent)}
 .methods-root h3{margin-top:6px;font-size:1.1875rem;letter-spacing:-.015em}
 .methods-root h4{margin:var(--s5) 0 var(--s1);font-size:var(--sm);font-weight:var(--medium);color:var(--muted)}
 .methods-root p{line-height:1.8}
 .methods-root .md-none{margin-top:var(--s4);font-size:var(--sm);color:var(--muted)}
+.methods-root .md-locator{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap;margin-top:var(--s4)}
+.methods-root .md-locator small{color:var(--muted);font-size:var(--xs)}
+.methods-root .md-locator textarea{width:100%;font:var(--sm)/1.6 var(--mono)}
 .methods-root .md-sources{margin-top:var(--s4);border-block:1px solid var(--line)}
 .methods-root summary{color:var(--slate);padding-block:11px;font-size:var(--sm);font-weight:var(--medium)}
 .methods-root summary::marker{font-size:.8em;color:var(--muted)}
@@ -74,14 +78,12 @@ dialog.wide:has(.methods-root){max-width:min(calc(100% - 28px),900px)}
   .methods-root .md-detail{border-left:0;padding:0}
   .methods-root .md-count{font-size:var(--xs)}
   .methods-root .md-count .btn{font-size:var(--xs);padding-inline:2px}
-  .methods-root .md-back{
-    display:flex;position:sticky;top:0;background:var(--page);width:100%;justify-content:flex-start;
-    padding-inline:0;min-height:42px;margin-bottom:var(--s2);border-radius:0
-  }
+  .methods-root[data-pane=read] .md-back{display:flex}
+  .methods-root .md-nav .btn{padding-inline:0;min-height:42px;margin-bottom:var(--s2)}
   .methods-root[data-pane=list] .md-detail,.methods-root[data-pane=read] :is(.md-list,.md-filters,.md-count){display:none}
-  .methods-root[data-pane=read] .md-layout{height:clamp(14rem,calc(86dvh - 6rem),41rem);border-top:0}
+  .methods-root[data-pane=read] .md-layout{height:clamp(14rem,calc(86dvh - 9rem),41rem)}
+  .methods-root[data-pane=read] .md-detail{padding-top:var(--s3)}
   .methods-root .md-reading{padding:0 2px var(--s3)}
-  .methods-root .md-detail{scroll-padding-top:48px}
   .methods-root .md-checks button{min-height:44px}
 }
 @container methods (max-width:22rem){

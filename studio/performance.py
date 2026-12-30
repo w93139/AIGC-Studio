@@ -11,7 +11,7 @@ from . import sequence
 MAX_LINES = 64
 KINDS = {"on": "画内对白", "off": "画外音", "thought": "心声", "narration": "旁白"}
 _TEXT = {"speaker": (100, "说话人"), "dialogue": (1200, "台词"), "listener": (300, "听者反应")}
-_KEYS = {*_TEXT, "kind", "start", "end"}
+_KEYS = {*_TEXT, "kind", "start", "end", "pace"}
 _SOURCES = {"画内": "on", "画内音": "on", "画内对白": "on", "画外": "off", "画外音": "off",
             "心声": "thought", "内心独白": "thought", "旁白": "narration"}
 _RESERVED = {"画面", "动作", "台词", "对白", "说话人", "角色", "人物", "音效", "声音", "声效",
@@ -54,6 +54,8 @@ def normalize(lines):
                            or 0xd800 <= ord(c) <= 0xdfff for c in value)):
                 raise ValueError(f"请核对第 {i} 句的{label}，最多 {limit} 字。")
             item[key] = value
+        if sequence.pace(raw) != "normal":
+            item["pace"] = raw["pace"]
         result.append(dict(**item, kind=kind, start=_seconds(raw.get("start")), end=_seconds(raw.get("end"))))
     return result
 
@@ -182,11 +184,12 @@ def assess(row):
                 issue("line_listener", title + "的说话人和听者相同，请核对独白或听者反应。", at=i, control="listener")
             elif not listener and len(voices) > 1:
                 issue("line_listener", title + "未写听者反应，请核对接话前的表情和停顿。", at=i, control="listener")
-        timing = sequence._timing(dict(id=row["id"], dialogue=words, speaker=name), None, [])
+        pace = sequence.pace(cue)
+        timing = sequence._timing(dict(id=row["id"], dialogue=words, speaker=name, pace=pace), None, [])
         estimates.append(dict(**cue, speechSeconds=timing["speechSeconds"], minimumSeconds=timing["minimumSeconds"]))
         # Use the sequence estimator's exact character and pause counts. Adding the
         # two-decimal displays would turn seven one-character lines into 2.03 seconds.
-        voice = Fraction(timing["speechChars"] or 0, 1) / Fraction("3.5") + _time(timing["pauseSeconds"] or 0)
+        voice = Fraction(timing["speechChars"] or 0, 1) / Fraction(sequence.RATES[pace]) + _time(timing["pauseSeconds"] or 0)
         spoken += voice
         if words and not voice:
             issue("line_unclear", title + "仅含符号，无法估算语速。请核对停顿。", at=i, control="dialogue")

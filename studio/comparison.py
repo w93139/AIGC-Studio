@@ -5,7 +5,7 @@ local planner, without fetching current assets, specialty packs or review notes.
 """
 from __future__ import annotations
 
-from . import directing, performance, sequence
+from . import bindings, directing, performance, sequence
 
 
 _SETTINGS = {"goal": "交付物", "brief": "创作要求", "ratio": "画幅",
@@ -17,7 +17,7 @@ _CHOICES = {
     "decision": {"none": "待决定", "adopt": "采纳返修", "skip": "不采纳"},
 }
 _RESULTS = {"pending": "待检查", "pass": "符合", "revise": "需调整", "skip": "不适用"}
-_LISTS = {"lines", "checks", "refs"}
+_LISTS = {"lines", "checks", "refs", "media"}
 _ABSENT = "该版无此镜"
 _NOTICE = ("只比较本地保存的分镜。片段和时窗按当前规则重算。单变量按整集原始字段判断，"
            "不证明因果。实际素材、表演与交付结果仍需核验。")
@@ -47,15 +47,19 @@ def _render(key, value):
         return _CHOICES[key][value]
     if key in (*directing.TIMES, "limit", "targetSeconds"):
         return _time(value) + " 秒"
-    if key == "refs":
+    if key == "pace":
+        return sequence.PACES[value]
+    if key in ("refs","media"):
         # This is the shot's authored order. @ numbers belong to the whole clip.
         return "\n\n".join(
-            f'{n}　{r["key"]} · {directing.ROLES[r["role"]]}\n'
-            f'提取　{_text(r["extract"])}\n忽略　{_text(r["ignore"])}'
+            f'{n}　{r["key"]} · {bindings.ROLES.get(r.get("kind"),directing.ROLES)[r["role"]]}\n'
+            + (" · ".join(bindings.timing(r))+"\n" if bindings.timing(r) else "")
+            + f'提取　{_text(r["extract"])}\n忽略　{_text(r["ignore"])}'
             for n, r in enumerate(value, 1))
     if key == "lines":
         return "\n\n".join(
-            f'第 {n} 句 · {performance.KINDS[r["kind"]]} · {_text(r["speaker"], "未署名")}\n'
+            f'第 {n} 句 · {performance.KINDS[r["kind"]]} · {_text(r["speaker"], "未署名")}'
+            + (" · "+sequence.PACES[r["pace"]] if r.get("pace") else "") + "\n"
             f'镜内 {_window(r)}\n台词　「{r["dialogue"]}」\n听者反应　{_text(r["listener"])}'
             for n, r in enumerate(value, 1))
     if key == "checks":
@@ -70,17 +74,17 @@ def _single(key, a, b):
         return True
     if not a or not b or len(a) != len(b):
         return False
-    identity = {"refs": "key", "checks": "id"}.get(key)
+    identity = {"refs": "key", "media": "key", "checks": "id"}.get(key)
     if identity and any(x[identity] != y[identity] for x, y in zip(a, b)):
         return False
-    return sum(x[k] != y[k] for x, y in zip(a, b) for k in x) == 1
+    return sum(x.get(k) != y.get(k) for x, y in zip(a, b) for k in x.keys() | y.keys()) == 1
 
 
 def _fields(a, b, labels):
     changes = []
     single = True
     for key, label in labels.items():
-        default = [] if key in _LISTS else None
+        default = [] if key in _LISTS else "normal" if key == "pace" else None
         old = a.get(key, default)
         new = b.get(key, default)
         if old == new or (old in (None, "") and new in (None, "")):
@@ -106,7 +110,10 @@ def _layout(sheet, shot):
         members = "、".join(clip["shots"])
         source = clip["dependsOn"]
         tail = f'接 {source[0]} 的 {clips[source[0]]["shots"][-1]} 尾帧' if source else "未接尾帧"
-        order = " → ".join(f'@图片{r["index"]} {r["key"]}' for r in clip["refs"])
+        bindings.arrange(clip, rows, still)
+        order = " → ".join([*(f'@图片{r["index"]} {r["key"]}' for r in clip["refs"]),
+                            *(f'@{bindings.KINDS[kind]}{i} {key}' for kind, keys in clip.get("mediaOrder",{}).items()
+                              for i,key in enumerate(keys,1))])
         for span in clip["spans"]:
             sid = span["shot"]
             if shot is not None and sid != shot:

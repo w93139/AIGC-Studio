@@ -40,6 +40,17 @@ def _issue(issues, row, code, message, level='warning'):
     issues.append(dict(shot=row['id'], level=level, code=code, message=message))
 
 
+RATES = {"normal": "3.5", "slow": "2.8", "quick": "4.2"}
+PACES = {"normal": "自然", "slow": "迟缓", "quick": "急促"}
+
+
+def pace(row):
+    rate = row.get("pace", "normal")
+    if not isinstance(rate, str) or rate not in RATES:
+        raise ValueError("请核对对白语速。")
+    return rate
+
+
 def _timing(row, duration, issues):
     """Estimate only supplied beats. Blank inputs stay unknown, not a zero-length take."""
     line = _text(row, 'dialogue')
@@ -60,7 +71,7 @@ def _timing(row, duration, issues):
         _issue(issues, row, 'speaker_listener', '说话人和听者相同，请核对是否为独白或角色标错。')
     if line and not chars:
         _issue(issues, row, 'dialogue_unclear', '台词中没有可计时的文字，请核对停顿或留白时长。')
-    speech = Decimal(chars) / Decimal('3.5') + Decimal(pause) / 100 if chars else None
+    speech = Decimal(chars) / Decimal(RATES[pace(row)]) + Decimal(pause) / 100 if chars else None
     together, after, reaction = (
         _seconds(row.get(k), f"{row['id']} 的{label}时长", allow_zero=True)
         for k, label in (('actionSeconds', '同步动作'), ('afterSeconds', '串行动作'),
@@ -282,6 +293,6 @@ def plan(rows, limit=12):
     known = _number(sum(t for t in times if t is not None))
     return dict(clips=clips, issues=issues, impact=_impact(clips), timing=timing,
                 totalSeconds=known if None not in times else None, knownSeconds=known,
-                limit=_number(cap), timingBasis='普通中文对白按每秒 3.5 字估算，短停 0.25 秒、句末 0.45 秒、'
+                limit=_number(cap), timingBasis='普通中文对白按每秒 3.5 字估算，可逐句改为迟缓 2.8 或急促 4.2 字。短停 0.25 秒、句末 0.45 秒、'
                 '省略 0.8 秒。同步动作与对白取较长者，再加串行动作和反应，建议时长向上取整。'
                 '数字、外语及情绪停顿请试读核对。')

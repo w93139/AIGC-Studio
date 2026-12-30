@@ -14,9 +14,10 @@ export async function openMethods(ctx, previous = {}) {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'btn small plain md-return'
-    button.innerHTML = icon('arrowLeft') + ' 返回专项库'
+    button.innerHTML = icon('arrowLeft') + (ctx.returnLabel || ' 返回专项库')
     button.onclick = ctx.returnToChecks
-    root.prepend(button)
+    const nav=get('.md-nav')||root
+    nav.prepend(button)
   }
   function unavailable(title, note) {
     root.setAttribute('aria-busy', 'false')
@@ -41,7 +42,10 @@ export async function openMethods(ctx, previous = {}) {
     return
   }
 
-  root.innerHTML = `<div class="md-filters">
+  root.innerHTML = `<div class="md-nav">
+    <button type="button" class="md-back btn small plain">${ctx.returnToChecks?'议题列表':icon('arrowLeft')+'返回列表'}</button>
+  </div>
+  <div class="md-filters">
     <label class="search">${icon('search')}<input type="search" placeholder="搜索议题、编号、来源或专项" aria-label="搜索资料取舍" maxlength="150"></label>
     <select aria-label="资料类别" data-filter="category"></select>
     <select aria-label="处理建议" data-filter="action"></select>
@@ -51,7 +55,6 @@ export async function openMethods(ctx, previous = {}) {
   <div class="md-layout">
     <div class="md-list" role="group" aria-label="资料议题"></div>
     <article class="md-detail" aria-label="取舍详情">
-      <button type="button" class="md-back btn small plain">${icon('arrowLeft')}返回列表</button>
       <div class="md-reading"></div>
     </article>
     <div class="md-no-match" hidden>${empty('没有匹配的议题', 'search', '试试更短的关键词，或重置筛选。')}</div>
@@ -77,6 +80,7 @@ export async function openMethods(ctx, previous = {}) {
 
   function inspect(item) {
     const verify = item.action === '验收'
+    const point = ctx.checkShot && ['检查','参考','验收'].includes(item.action)
     const sources = item.sources.map(location => {
       const [file, range] = location.split(':')
       return `<li><code>${esc(file)}</code><span>第 ${esc(range.replace('-', '–'))} 行</span></li>`
@@ -90,9 +94,30 @@ export async function openMethods(ctx, previous = {}) {
       <h3 tabindex="-1">${esc(item.title)}</h3>
       <h4>${verify ? '核验方式' : '可用部分'}</h4><p>${esc(item.usage)}</p>
       <h4>${verify ? '失败判据' : '取舍原因与适用范围'}</h4><p>${esc(item.reason)}</p>
+      ${point?`<div class="md-locator"><button type="button" class="btn small" data-method-locator>${icon('copy')} 复制方法定位</button>
+        <small role="status">给本机助手，只含镜头位置和方法编号</small></div>`:''}
       <details class="md-sources"><summary>资料来源 · ${item.sources.length} 处</summary><ul>${sources}</ul></details>
       ${links ? `<h4>关联专项 · ${item.checks.length} 项${ctx.checkShot?'　查看后可加入本镜':''}</h4><div class="md-checks">${links}</div>` :
         '<p class="md-none">没有关联专项</p>'}`
+    if(point){
+      const button=get('[data-method-locator]'), status=get('.md-locator small')
+      const value=JSON.stringify({project:ctx.project.id,episode:ctx.episode.id,shot:ctx.checkShot,focus:item.id})
+      button.onclick=async()=>{
+        try{
+          await navigator.clipboard.writeText(value)
+          status.textContent='已复制，可交给本机助手查阅'
+        }catch{
+          status.textContent='请手动复制下方定位'
+          const area=get('.md-locator textarea')||document.createElement('textarea')
+          area.setAttribute('aria-label','本镜方法定位')
+          area.readOnly=true
+          area.rows=3
+          area.value=value
+          button.parentNode?.append(area)
+          area.select()
+        }
+      }
+    }
     detail.scrollTop = 0
   }
 
@@ -140,6 +165,12 @@ export async function openMethods(ctx, previous = {}) {
       }
     }
     rows = hits.filter(byCategory).filter(byAction)
+    const needle = normalize(search.value.trim())
+    if(needle){
+      const rank = item => normalize(item.id)===needle?3:normalize(item.title).includes(needle)?2:
+        normalize(item.category)===needle?1:0
+      rows.sort((a,b)=>rank(b)-rank(a))
+    }
     counter.textContent = `${data.label} · ${rows.length} / ${data.total} 条 · 取舍建议不代表功能进度`
     reset.hidden = !(search.value || category.value || action.value)
     list.hidden = detail.hidden = !rows.length
@@ -199,5 +230,8 @@ export async function openMethods(ctx, previous = {}) {
     const button = [...reading.querySelectorAll('[data-method-check]')].find(x => x.dataset.methodCheck === previous.check)
     if (button && !button.disabled) button.focus({preventScroll:true})
     else reading.querySelector('h3').focus()
+  } else if(previous.open&&selected===previous.id&&selection){
+    choose(Number(selection.dataset.methodRow),true)
+    if(!back.offsetWidth)reading.querySelector('h3').focus({preventScroll:true})
   } else if (!matchMedia('(pointer:coarse)').matches) search.focus()
 }

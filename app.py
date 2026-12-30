@@ -2,14 +2,15 @@
 """AIGC Studio — local UI and explicit, narrow Codex tool contract."""
 from pathlib import Path
 import argparse, json, os, sys, sqlite3, webbrowser, http.client
-from studio import model,backup,connector,directing,techniques,methods,comparison
+from studio import model,backup,connector,directing,techniques,methods,comparison,handoff,selection,preparation,consult
 from studio.db import Workspace,validate_restore
 from studio.server import server,scope
 
 ROOT=Path(__file__).resolve().parent
 TOOLS=['projects','context','search_docs','catalog','feedback','nominate','memory','experiment',
        'project_create','episode_add','shot_add','job_add','connector','techniques','methods',
-       'delivery','plan','comparison','plan_patch','plan_save','breakdown','shots_import','compare_tools']
+       'delivery','plan','comparison','plan_patch','plan_save','breakdown','shots_import','compare_tools',
+       'selection','handoff','handoff_open','handoff_report','prepare','consult']
 
 def call(app,tool,x):
     model.require(isinstance(x,dict))
@@ -28,6 +29,14 @@ def call(app,tool,x):
         return model.delivery_report(app.editing_view(x),x)
     if tool=='comparison':
         return comparison.preview(app.editing_view(x),x)
+    if tool=='prepare':
+        return preparation.preview(app.editing_view(x),x)
+    if tool=='consult':
+        return consult.preview(app.editing_view(x),x)
+    if tool=='handoff':
+        return handoff.preview(app.editing_view(x),x)
+    if tool=='selection':
+        return selection.preview(app.editing_view(x),x)
     if tool=='plan':
         return directing.preview(app.editing_view(x),x)
     if tool=='breakdown':
@@ -71,7 +80,7 @@ def main():
     pure=args.command=='call' and args.tool in ('connector','compare_tools','methods','techniques')
     app=argparse.Namespace(live=not args.offline) if pure else Workspace(args.data,not args.offline)
     if args.command=='call':
-        x=json.loads(sys.stdin.read() if args.payload=='-' else args.payload)
+        x=json.loads(sys.stdin.read() if args.payload=='-' else args.payload,object_pairs_hook=backup._unique_object)
         print(json.dumps(call(app,args.tool,x),ensure_ascii=False,indent=2))
     elif args.command=='export':
         model.require(not args.file.exists(),'文件已存在，请使用新名称')
@@ -106,5 +115,7 @@ def main():
 if __name__=='__main__':
     try:
         main()
+    except RecursionError:
+        sys.exit('未完成 · 输入层级过深，请检查 JSON。')
     except (ValueError,OSError,sqlite3.Error) as exc:
         sys.exit('未完成 · '+str(exc))

@@ -11,7 +11,7 @@ import json
 import math
 import re
 
-from . import sequence, techniques, performance, references
+from . import bindings, sequence, techniques, performance, references
 from .reviews import ReviewIndex
 
 GOALS = {"story": "故事分镜", "video": "视频提示词", "image": "画面设计", "revision": "局部返修"}
@@ -31,7 +31,8 @@ LABELS = {"scene": "场次", "scale": "景别", "camera": "运镜", "action": "�
           "seconds": "时长", "join": "衔接", "refs": "参考图", "checks": "专项", "target": "底版",
           "fix": "修改项", "keep": "保留项", "evidence": "依据", "intent": "意图", "priority": "优先级",
           "decision": "采纳", "feedbackId": "意见来源", "reason": "判断依据", "actionSeconds": "同步动作",
-          "afterSeconds": "后续动作", "reactionSeconds": "反应时长", "lines": "分句对白"}
+          "afterSeconds": "后续动作", "reactionSeconds": "反应时长", "lines": "分句对白",
+          "media": "视频与音频", "pace": "表演语速"}
 ACTIONS = {"plan_save": "保存分镜", "plan_patch": "局部修改分镜", "plan_confirm": "确认本地底稿",
            "plan_revoke": "撤回底稿确认", "plan_restore": "恢复分镜版本"}
 DIGEST = re.compile("[a-f0-9]{32}")
@@ -71,7 +72,7 @@ def digest(content):
 
 
 def _row(row):
-    need(not set(row).difference({"id", "refs", "checks", "lines", *FIELDS, *PICKS, *TIMES}), "镜头含未知字段，请核对数据版本")
+    need(not set(row).difference({"id", "refs", "media", "checks", "lines", "pace", *FIELDS, *PICKS, *TIMES}), "镜头含未知字段，请核对数据版本")
     out = dict(id=_str(row, "id", 100), refs=[], checks=[])
     need(out["id"] and out["id"] != "@unassigned", "请先指定真实镜号")
     for k, length in FIELDS.items():
@@ -84,12 +85,33 @@ def _row(row):
     lines = performance.normalize(row.get("lines", []))
     if lines:
         out["lines"] = lines
-    for ref in _items(row, "refs"):
-        need(not set(ref).difference({"key", "role", "extract", "ignore"}), "参考图只接受本项目版本与用途说明")
-        key, role = _str(ref, "key", 100), _str(ref, "role", 20)
-        need(role in ROLES and key, "请指定参考版本和用途")
-        need(key not in [x["key"] for x in out["refs"]], "同一镜头内不能重复引用同一版本")
-        out["refs"].append(dict(key=key, role=role, extract=_str(ref, "extract", 500), ignore=_str(ref, "ignore", 500)))
+    if sequence.pace(row) != "normal":
+        need(not lines, "多句对白请逐句设置语速。")
+        out["pace"] = row["pace"]
+    seen = set()
+    for field in ("refs","media"):
+        for ref in _items(row, field):
+            allowed = {"key", "role", "extract", "ignore", "owner", "start", "end"}
+            media = field == "media"
+            if media:
+                allowed.update({"kind","offset"})
+            need(not set(ref).difference(allowed), "仅接受本项目参考版本、用途和时间说明。")
+            key, role = _str(ref, "key", 100), _str(ref, "role", 20)
+            kind = _str(ref,"kind",10) if media else "image"
+            need(key and role in (bindings.ROLES.get(kind,{}) if media else ROLES), "请指定参考版本和用途")
+            need(key not in seen, "同一镜头内不能重复引用同一版本")
+            seen.add(key)
+            item = dict(key=key,role=role,extract=_str(ref,"extract",500),ignore=_str(ref,"ignore",500))
+            owner = _str(ref,"owner",100)
+            a, b = _num(ref.get("start")), _num(ref.get("end"))
+            # Omit defaults from old rows so existing approvals keep their original signature.
+            if media or owner:
+                item["owner"] = owner
+            if media or a is not None or b is not None:
+                item.update(start=a,end=b)
+            if media:
+                item.update(kind=kind,offset=_num(ref.get("offset")))
+            out.setdefault(field,[]).append(item)
     for item in _items(row, "checks", 24):
         need(not set(item).difference({"id","result","note"}))
         key, result = _str(item, "id", 80), _str(item, "result", 10, "pending")
@@ -193,7 +215,8 @@ def _duplicate_lines(row):
 def _prompt_fields(row, still):
     """Only check user-authored fields visible in the current prompt for @ image numbers."""
     yield from (row[k] for k in ("id", "action", "intent", "scale", "entry", "scene"))
-    yield from (v[k] for v in row["refs"] for k in ("extract", "ignore"))
+    yield from (v.get(k,"") for v in (*row["refs"], *([] if still else row.get("media",[])))
+                for k in ("owner","extract","ignore"))
     if row["decision"] == "adopt":
         yield from (row["fix"], row["keep"])
     if not still:
@@ -227,6 +250,8 @@ def _references(project, ep, sheet, issues, pack):
                     "localChoice", "refs", "revisionOf", "progress", "needsWriteBack", "model", "revisionStamp")}
                 evidence[k]["latestReview"] = reviewed.get(k)
                 evidence[k]["selectionEvents"] = len(j.get("choices", []))
+                if "sourceSeconds" in j:
+                    evidence[k]["sourceSeconds"] = j["sourceSeconds"]
                 stack.extend(j.get("refs", []))
     feedback = {f["id"]: f for f in project["feedback"] if f["episode"] == ep["id"]}
     members = {s["id"]: set(s["jobs"]) for s in ep["shots"]}
@@ -267,8 +292,9 @@ def _references(project, ep, sheet, issues, pack):
         if not still and row["dialogue"] and not row["speaker"]:
             issues[:] = [i for i in issues if i["shot"] != sid or i["code"] != "speaker_missing"]
             issue(row, "speaker", "有对白时需指定说话人，旁白和心声请分开标注。", "frame")
-        if any(re.search(r"@(?:图(?:片)?|image)\s*\d+", t, re.I) for t in _prompt_fields(row, still)):
-            issue(row, "manual_index", "发现手填的图片编号。请用参考图顺序自动编号，避免重排后错绑。")
+        if any(bindings.manual(t) for t in _prompt_fields(row, still)):
+            issue(row, "manual_index", "发现手填的素材编号。请在参考区按使用顺序添加，避免重排后错绑。")
+        bindings.check(row, jobs, issue, source, still)
         pins = set()
         for ref in row["refs"]:
             k = ref["key"]
@@ -277,7 +303,7 @@ def _references(project, ep, sheet, issues, pack):
                 issue(row, "missing", f"{k} 没有匹配本项目图片，请换用已登记的版本。")
                 continue
             source(k)
-            if not j.get("active", True) or not j.get("usable") or j.get("needsWriteBack"):
+            if not j.get("active", True) or not j.get("usable") or not bindings.verifiable(j):
                 issue(row, "not_ready", f"{j['label']} 尚不可用。请核对当前版本、画审、选版和上游。")
             if not ref["extract"] or not ref["ignore"]:
                 issue(row, "incomplete", f"请注明从「{j['label']}」提取什么、忽略什么。没有例外可填“无”。")
@@ -295,8 +321,10 @@ def _references(project, ep, sheet, issues, pack):
                 issue(row, "target", "底版未匹配到本镜，请重新选择。", "revision")
             else:
                 source(target)
-                if jobs[target]["phase"] != "done" or jobs[target].get("needsWriteBack"):
+                if not bindings.verifiable(jobs[target]):
                     issue(row, "target_wait", "底版未完成，请先查原任务。", "revision")
+                if still and jobs[target]["kind"]!="image" and row["decision"]=="adopt":
+                    issue(row, "target_type", "画面设计请使用本镜图片底版，音视频返修请回到动态分镜。", "revision")
         if row["feedbackId"]:
             f = feedback.get(row["feedbackId"])
             if not f or f["shot"] != sid or f["job"] != target:
@@ -337,9 +365,9 @@ def _compile(clip, rows, jobs, sheet, issues):
     sections = [" · ".join(x for x in head if x)]
     if sheet["brief"]:
         sections.append(sheet["brief"])
-        if re.search(r"@(?:图(?:片)?|image)\s*\d+", sheet["brief"], re.I):
+        if bindings.manual(sheet["brief"]):
             issues.append(dict(shot=clip["shots"][0], code="global_index", level="block", field="settings",
-                               message="全片要求中出现手填图片编号。请改在每镜的参考图里指定。"))
+                               message="全片要求中出现手填素材编号。请改在每镜的参考区里指定。"))
     if not image and clip["dependsOn"]:
         sections.append("从 " + clip["dependsOn"][0] + " 的尾帧延续动作和空间关系。")
     for item in clip["refs"]:
@@ -355,13 +383,14 @@ def _compile(clip, rows, jobs, sheet, issues):
         def emit(label, value, sep="　"):
             span["parts"].append([label, value])
             text.append(label + sep + value if label else value)
-        for ref in span["refs"]:
-            use = [ROLES[ref["role"]]]
+        for ref in (*span["refs"], *span.get("media",[])):
+            kind = ref.get("kind","image")
+            use = [bindings.ROLES.get(kind,ROLES)[ref["role"]], *bindings.timing(ref,image)]
             if ref["extract"]:
                 use.append("提取" + ref["extract"])
             if ref["ignore"] and ref["ignore"] not in ("无", "没有"):
                 use.append("忽略" + ref["ignore"])
-            emit(f"@图片{ref['index']}", "，".join(use), " ")
+            emit(f"@{bindings.KINDS[kind]}{ref['index']}", "，".join(use), " ")
         if r["intent"]:
             emit("意图", r["intent"])
         if r["entry"]:
@@ -377,18 +406,21 @@ def _compile(clip, rows, jobs, sheet, issues):
                     label += " · " + line["speaker"]
                 if line["start"] is not None and line["end"] is not None:
                     label = f"镜内 {line['start']}–{line['end']} 秒 · " + label
+                if line.get("pace"):
+                    label += " · " + sequence.PACES[line["pace"]]
                 emit("", label + "　「" + line["dialogue"] + "」")
                 if line["listener"]:
                     emit("听者", line["listener"])
             if r["dialogue"] and not r.get("lines"):
-                emit("", (r["speaker"] or "说话人待定") + "　「" + r["dialogue"] + "」")
+                style = " · " + sequence.PACES[r["pace"]] if r.get("pace") else ""
+                emit("", (r["speaker"] or "说话人待定") + style + "　「" + r["dialogue"] + "」")
             if r["listener"] and not r.get("lines"):
                 emit("听者", r["listener"])
             if r["sound"] and not _duplicate_lines(r):
                 emit("声音", r["sound"])
             if r["exit"]:
                 emit("落幅", r["exit"])
-        if r["decision"] == "adopt":
+        if r["decision"] == "adopt" and (not image or jobs.get(r["target"],{}).get("kind")=="image"):
             emit("保留", r["keep"])
             emit("只改", r["fix"])
         span["text"] = "\n".join(text)
@@ -429,10 +461,14 @@ def _reconcile(p, ep, query, saved, version):
          "本集镜号或顺序有变化，请重新读取后再编排")
     need(len(sheet["rows"]) > 0, "请先添加镜头或导入分镜稿")
     valid_keys = {j["key"] for j in p["jobs"] if j.get("kind") == "image"}
+    media = {(j["key"],j["kind"]) for j in p["jobs"] if j.get("kind") in bindings.ROLES}
     old = {r["id"]: r for r in start["rows"]}
     for row in sheet["rows"]:
         known = valid_keys | {r["key"] for r in old[row["id"]]["refs"]}
         need(all(r["key"] in known for r in row["refs"]), "请使用当前项目已有的图片版本")
+        remembered = {(r["key"],r["kind"]) for r in old[row["id"]].get("media",[])}
+        need(all((r["key"],r["kind"]) in media or (r["key"],r["kind"]) in remembered
+                 for r in row.get("media",[])), "请使用当前项目已有的音视频版本，并核对类型")
     return sheet, start
 
 
@@ -531,6 +567,7 @@ def _check_stamps(chosen, query, sheet, arrangement, evidence, feedback, policie
         used = {}
         ids = clip["shots"]
         pending = [x["key"] for x in clip["refs"]] + [by_id[s]["target"] for s in ids]
+        pending.extend(k for order in clip.get("mediaOrder",{}).values() for k in order)
         while pending:
             k = pending.pop()
             if k in used or k not in evidence:
@@ -630,9 +667,12 @@ def build(project, query, *, pack=None, _restoring=False):
     for clip in arrangement["clips"]:
         if not image:
             _frames(clip, items, issues)
+        bindings.arrange(clip, items, image)
         _compile(clip, items, jobs, sheet, issues)
-        clip["revisionTargets"] = [sid for sid in clip["shots"] if items[sid]["decision"] == "adopt"]
+        clip["revisionTargets"] = [sid for sid in clip["shots"] if items[sid]["decision"] == "adopt"
+                                   and (not image or jobs.get(items[sid]["target"],{}).get("kind")=="image")]
         clip["sourceKeys"] = [items[sid]["target"] for sid in clip["revisionTargets"]]
+    bindings.continuity(arrangement["clips"],issues)
     basis = _basis(project, ep, history)
     scope = (basis, number)
     stamps = _check_stamps(basis_version, query, sheet, arrangement, evidence, feedback, policies, checks, scope)
@@ -686,7 +726,11 @@ def preview(view, query):
     need(isinstance(query, dict), "请提供项目和剧集")
     p = next((x for x in view["projects"] if x["id"] == query.get("project")), None)
     need(p is not None, "找不到对应项目")
-    return build(p, query)
+    plan = build(p, query)
+    if p.get("selections") and "version" not in query:
+        from . import selection
+        selection.for_plan(p, plan)
+    return plan
 
 
 def for_context(p, ep, sid):

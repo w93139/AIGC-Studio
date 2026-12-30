@@ -144,6 +144,8 @@ def _table(parts, original, issue):
                 columns = None
             else:
                 columns = header
+                if set(header) == set(_COLUMNS) - {'camera'}:
+                    issue(n, 'embedded_camera', '已按五列表头读取，时长独立保留。若运镜写在画面里，请核对后再拆出。', 'warning')
         elif cells and all(re.fullmatch(r':?-+:?', v) for v in cells):
             continue
         elif text.startswith('#') and not cells:

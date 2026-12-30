@@ -51,7 +51,7 @@
 .dir-edit-head{min-height:59px;padding-top:7px;gap:2px 12px}
 .dir-edit-head .left{gap:12px}
 .dir-edit-head .left>span{font-size:1rem}
-.dir-edit-head .btn{margin-right:-7px}
+.dir-edit-head .actions{margin-right:-6px}
 .dir-tabs{gap:clamp(14px,1.85vw,32px);border-bottom:1px solid var(--line);overflow:auto;scrollbar-width:thin}
 .dir-tabs button{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--muted);font-weight:var(--medium);font-size:var(--sm);border-bottom:2px solid transparent}
 .dir-tabs button:focus-visible,.dir-cut:focus-visible{outline-offset:-2px}

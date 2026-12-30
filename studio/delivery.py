@@ -14,6 +14,11 @@ NO_SCOPE = {"legacy": "旧版记录仅供查阅，不能推断本集交付进度
             "production": "本集还没有明确镜号，无法逐镜核对交付进度。"}
 
 
+def output_video(job):
+    """Reference footage can never satisfy the delivery target."""
+    return job.get("kind") == "video" and job.get("assetType") != "video_ref"
+
+
 def _active(job, replaced):
     return (job.get("active") is not False and job.get("key") not in replaced
             and job.get("phase") != "retired" and job.get("decision") != "superseded")
@@ -27,6 +32,8 @@ def _evidence(job, replaced, note):
                   needsWriteBack=bool(job.get("needsWriteBack")), active=_active(job, replaced),
                   feedbackId=note.get("id"), feedbackVerdict=note.get("verdict"),
                   reasons=list(job.get("reasons") or []))
+    if job.get("artifactKnown") is False and job.get("phase")=="done" and "缺少产物校验记录" not in result["reasons"]:
+        result["reasons"].append("缺少产物校验记录")
     return result
 
 
@@ -123,7 +130,7 @@ def summarize(project, episode_id):
             raise ValueError("本集镜号重复，请核对分镜记录")
         shots[sid] = shot
     assigned = Counter(k for shot in shots.values() for k in set(shot["jobs"]))
-    extras = sum(k in jobs and jobs[k].get("kind") == "video" and _active(jobs[k], replaced)
+    extras = sum(k in jobs and output_video(jobs[k]) and _active(jobs[k], replaced)
                  for k in unassigned - assigned.keys())
     counts = dict(total=0, produced=0, **dict.fromkeys(LABELS, 0))
     rows = []
@@ -144,14 +151,16 @@ def summarize(project, episode_id):
             notes.setdefault((note.get("shot"), note.get("job")), note)
     for sid, shot in shots.items():
         keys = dict.fromkeys(shot["jobs"])
-        ambiguous = {k for k in keys if k in jobs and jobs[k].get("kind") == "video"
+        ambiguous = {k for k in keys if k in jobs and output_video(jobs[k])
                      and assigned[k] > 1 and not jobs[k].get("shotId") and _active(jobs[k], replaced)}
         evidence = [_evidence(jobs[k], replaced, notes.get((sid, k), {})) for k in keys
-                    if k in jobs and k not in duplicates and k not in ambiguous and jobs[k].get("kind") == "video"
+                    if k in jobs and k not in duplicates and k not in ambiguous and output_video(jobs[k])
                     and jobs[k].get("shotId") in (None, sid)]
         current = [v for v in evidence if v["active"]]
         version, state, reasons = _resolve(current)
-        if any(k not in jobs or k in duplicates or jobs[k].get("kind") not in ("image", "video") for k in keys):
+        if any(k not in jobs or k in duplicates or (jobs[k].get("kind") not in ("image", "video")
+               and not (jobs[k].get("kind") == jobs[k].get("assetType") == "audio"
+                        and project.get("source") in ("demo","local"))) for k in keys):
             version, state, reasons = None, "unknown", ["本镜存在缺失、重复或类型未知的版本，请核对记录。"]
         elif ambiguous:
             version, state, reasons = None, "unknown", ["视频 " + "、".join(sorted(ambiguous)) + " 关联多个镜号，归属待核对。"]
