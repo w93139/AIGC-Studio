@@ -1,0 +1,92 @@
+/* A single reader in the existing dialog. Its content width controls the phone layout. */
+dialog.wide:has(.methods-root){max-width:min(calc(100% - 28px),900px)}
+.methods-root{
+  min-width:0;container:methods / inline-size;overflow-wrap:anywhere;
+  color:var(--ink);font-size:var(--base)
+}
+.methods-root .md-load{padding:var(--s6) 0;color:var(--muted);text-align:center}
+.methods-root .md-filters{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--s2)}
+.methods-root .search{display:block;min-width:0;max-width:none}
+.methods-root .md-filters select{min-width:8rem;max-width:13rem}
+.methods-root .md-count,.methods-root .md-meta,.methods-root .md-list small{
+  display:flex;align-items:center;justify-content:space-between;gap:var(--s2);
+  color:var(--muted);font-size:var(--sm)
+}
+.methods-root .md-count{min-height:44px;padding-block:var(--s1)}
+.methods-root .md-count .btn{flex:none;padding-inline:6px}
+.methods-root .md-layout{
+  display:grid;grid-template-columns:minmax(15rem,34%) minmax(0,1fr);
+  height:clamp(15rem,58dvh,34rem);border-top:1px solid var(--line)
+}
+.methods-root .md-no-match{grid-column:1/-1;overflow:auto;align-self:center;max-height:100%}
+.methods-root .md-list,.methods-root .md-detail{
+  min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  scroll-padding-block:var(--s2);scrollbar-color:var(--stroke) transparent
+}
+.methods-root .md-list{position:relative;padding:var(--s2) var(--s3) var(--s2) 0}
+.methods-root .md-list button{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s1);border-radius:var(--inner);
+  width:100%;text-align:left;padding:10px 12px;font-weight:var(--medium);scroll-margin:0
+}
+.methods-root .md-list button+button{margin-top:2px}
+.methods-root .md-list small{font-size:var(--xs);font-weight:400}
+.methods-root .md-list b{font-weight:var(--medium)}
+.methods-root .md-list button:hover,.methods-root .md-checks button:enabled:hover{background:var(--tint)}
+.methods-root .md-list button[aria-pressed=true]{background:var(--soft);color:var(--accent);font-weight:var(--bold)}
+.methods-root .md-list button[aria-pressed=true] small{color:var(--accent)}
+.methods-root .md-list button:focus-visible,.methods-root .md-checks button:focus-visible{outline-offset:-2px}
+.methods-root .md-detail{border-left:1px solid var(--line);padding:var(--s5) var(--s2) var(--s3) var(--s6)}
+.methods-root .md-back{display:none}
+.methods-root .md-meta{flex-wrap:wrap}
+.methods-root .md-meta span{font-weight:var(--medium);color:var(--accent)}
+.methods-root h3{margin-top:6px;font-size:1.1875rem;letter-spacing:-.015em}
+.methods-root h4{margin:var(--s5) 0 var(--s1);font-size:var(--sm);font-weight:var(--medium);color:var(--muted)}
+.methods-root p{line-height:1.8}
+.methods-root .md-none{margin-top:var(--s4);font-size:var(--sm);color:var(--muted)}
+.methods-root .md-sources{margin-top:var(--s4);border-block:1px solid var(--line)}
+.methods-root summary{color:var(--slate);padding-block:11px;font-size:var(--sm);font-weight:var(--medium)}
+.methods-root summary::marker{font-size:.8em;color:var(--muted)}
+.methods-root summary:hover,.methods-root .md-checks button:enabled:hover span{color:var(--accent)}
+.methods-root ul{list-style:none;margin:0;padding:0 0 var(--s2)}
+.methods-root li{
+  display:flex;align-items:baseline;justify-content:space-between;gap:var(--s3);
+  padding-block:6px;color:var(--slate)
+}
+.methods-root code{font:var(--xs)/1.6 var(--mono);overflow-wrap:anywhere}
+.methods-root li span{font-size:var(--xs);color:var(--muted);flex:none}
+.methods-root .md-checks{display:grid;grid-template-columns:minmax(0,1fr)}
+.methods-root .md-checks button{
+  width:100%;min-height:var(--control);display:grid;
+  grid-template-columns:minmax(0,1fr) max-content 16px;
+  align-items:center;gap:var(--s2);text-align:left;color:var(--slate);padding:9px 0;
+  scroll-margin-block:var(--s2)
+}
+.methods-root .md-checks button+button{border-top:1px solid var(--line)}
+.methods-root .md-checks svg{width:15px;color:var(--muted)}
+.methods-root .md-checks code{color:var(--muted)}
+.methods-root .md-checks button:disabled{opacity:1;color:var(--muted)}
+@container methods (max-width:40rem){
+  .methods-root .md-layout{grid-template-columns:minmax(0,1fr);height:clamp(14rem,calc(86dvh - 14rem),35rem)}
+  .methods-root .md-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .methods-root .md-filters select{width:100%;min-width:0;max-width:none;padding-inline:7px}
+  .methods-root .search{grid-column:1/-1}
+  .methods-root .md-list{padding-right:0}
+  .methods-root .md-detail{border-left:0;padding:0}
+  .methods-root .md-count{font-size:var(--xs)}
+  .methods-root .md-count .btn{font-size:var(--xs);padding-inline:2px}
+  .methods-root .md-back{
+    display:flex;position:sticky;top:0;background:var(--page);width:100%;justify-content:flex-start;
+    padding-inline:0;min-height:42px;margin-bottom:var(--s2);border-radius:0
+  }
+  .methods-root[data-pane=list] .md-detail,.methods-root[data-pane=read] :is(.md-list,.md-filters,.md-count){display:none}
+  .methods-root[data-pane=read] .md-layout{height:clamp(14rem,calc(86dvh - 6rem),41rem);border-top:0}
+  .methods-root .md-reading{padding:0 2px var(--s3)}
+  .methods-root .md-detail{scroll-padding-top:48px}
+  .methods-root .md-checks button{min-height:44px}
+}
+@container methods (max-width:22rem){
+  .methods-root li{align-items:flex-start;gap:2px;flex-direction:column}
+  .methods-root .md-checks button{grid-template-columns:minmax(0,1fr) 16px;gap:2px}
+  .methods-root .md-checks code{grid-column:1;grid-row:2}
+  .methods-root .md-checks svg{grid-column:2;grid-row:1/3}
+}

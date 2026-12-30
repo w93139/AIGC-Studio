@@ -2,18 +2,36 @@
 """AIGC Studio — local UI and explicit, narrow Codex tool contract."""
 from pathlib import Path
 import argparse, json, os, sys, sqlite3, webbrowser, http.client
-from studio import model,backup
+from studio import model,backup,connector,directing,techniques,methods,comparison
 from studio.db import Workspace,validate_restore
-from studio.server import server
+from studio.server import server,scope
 
 ROOT=Path(__file__).resolve().parent
 TOOLS=['projects','context','search_docs','catalog','feedback','nominate','memory','experiment',
-       'project_create','episode_add','shot_add','job_add']
+       'project_create','episode_add','shot_add','job_add','connector','techniques','methods',
+       'delivery','plan','comparison','plan_patch','plan_save','breakdown','shots_import','compare_tools']
 
 def call(app,tool,x):
     model.require(isinstance(x,dict))
     if tool=='catalog':
-        return model.CATALOG
+        return app.view()['catalog']
+    if tool=='connector':
+        model.require(not x,'接口检查不接受外部命令或参数')
+        return connector.inspect(live=app.live)
+    if tool=='compare_tools':
+        return connector.compare_tools(x, live=app.live)
+    if tool=='methods':
+        return methods.search(x)
+    if tool=='techniques':
+        return techniques.search(x)
+    if tool=='delivery':
+        return model.delivery_report(app.editing_view(x),x)
+    if tool=='comparison':
+        return comparison.preview(app.editing_view(x),x)
+    if tool=='plan':
+        return directing.preview(app.editing_view(x),x)
+    if tool=='breakdown':
+        return directing.import_preview(app.editing_view(x),x)
     if tool=='projects':
         v=app.view()
         return dict(snapshot=v['snapshot'],projects=[{k:p[k] for k in ('id','title','source','mode','readonly','updated')}
@@ -49,7 +67,9 @@ def main():
         validate_restore(blob)
         print(backup.restore(blob,args.empty))
         return
-    app=Workspace(args.data,not args.offline)
+    # A preflight on a new machine must leave an empty restore destination empty.
+    pure=args.command=='call' and args.tool in ('connector','compare_tools','methods','techniques')
+    app=argparse.Namespace(live=not args.offline) if pure else Workspace(args.data,not args.offline)
     if args.command=='call':
         x=json.loads(sys.stdin.read() if args.payload=='-' else args.payload)
         print(json.dumps(call(app,args.tool,x),ensure_ascii=False,indent=2))
@@ -66,13 +86,16 @@ def main():
                 c=http.client.HTTPConnection('127.0.0.1',args.port,timeout=2)
                 try:
                     c.request('GET','/api/health')
-                    if json.loads(c.getresponse().read(1024)).get('app')=='aigc-studio':
+                    response=c.getresponse()
+                    info=json.loads(response.read(1024))
+                    if (response.status==200 and info.get('app')=='aigc-studio'
+                            and info.get('scope')==scope(app)):
                         webbrowser.open(f'http://127.0.0.1:{args.port}/')
                         return
                 except (OSError,http.client.HTTPException,ValueError,AttributeError):
                     pass
                 finally: c.close()
-            raise ValueError('本机端口被占用，请另选 --port。不会终止原进程。')
+            raise ValueError('本机端口被占用或对应别的工作台。请用 serve --port 0 --open 在空闲端口启动。不会终止原进程。')
         with srv:
             url=f'http://127.0.0.1:{srv.server_port}/'
             print('工作台已就绪',url,'  按 Control+C 停止',flush=True)

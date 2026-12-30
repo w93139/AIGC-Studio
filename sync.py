@@ -94,6 +94,12 @@ def execute(args):
                 f"{key}\n遗失后无法解密。不要发送给任何人，也不要放进 Git。")
     if action == "import-key":
         return key_import(args.file, key)
+    if action in ("library-export", "library-restore"):
+        from studio import library_transfer
+        transfer = library_transfer.export_library if action == "library-export" else library_transfer.restore_library
+        package = vault.plain_path(args.file.expanduser())
+        vault.check(not package.resolve().is_relative_to(folder.resolve()), "离线资料包需放在工作台数据目录以外。")
+        return transfer(args.library, package, key)
     box = vault.cipher(key)
     if action == "secret-copy":
         return copy_secret(args.name, folder, box)
@@ -180,6 +186,11 @@ def main():
     for action in ("menu", "keygen", "status", "pull", "secret-list"):
         sub.add_parser(action)
     sub.add_parser("import-key").add_argument("file", type=Path)
+    for action, help_text in (("library-export", "离线加密两份本机资料索引"),
+                              ("library-restore", "离线恢复资料到新目录或空目录")):
+        transfer = sub.add_parser(action, help=help_text)
+        transfer.add_argument("file", type=Path, help="仓库外的独立资料包路径，以 .fernet 结尾")
+        transfer.add_argument("--library", type=Path, default=ROOT / "local", help="资料目录，默认项目下的 local")
     push = sub.add_parser("push")
     push.add_argument("--yes", action="store_true", help="用于已明确授权的上传，须同时提供 --owner")
     for action in ("secret-set", "secret-delete", "secret-copy"):

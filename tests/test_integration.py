@@ -38,6 +38,13 @@ class IntegrationTests(unittest.TestCase):
         output = self.cli("call", tool, "-", directory=directory, payload=payload)
         return json.loads(output)
 
+    def test_capability_preflight_leaves_a_restore_target_empty(self):
+        check = self.call('compare_tools', tools=['generate_video'])
+        self.assertFalse(check["comparable"])
+        self.assertIsNone(check["both"])
+        self.assertEqual(self.call("connector")["status"], "offline")
+        self.assertFalse(self.data.exists())
+
     @contextmanager
     def serve(self, directory=None):
         log = self.root / "startup.log"
@@ -105,6 +112,35 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(context["memories"][0]["body"], memory["body"])
         with self.serve():
             self.assertEqual(self.request("/api/state"), after)
+
+    def test_port_reuse_binds_directory_mode_and_source(self):
+        from unittest.mock import patch
+        import app
+        with self.serve():
+            origin = f"http://127.0.0.1:{self.port}/"
+            scope = self.request("/api/health")["scope"]
+            self.assertRegex(scope, r"^[0-9a-f]{32}$")
+            self.assertNotIn(str(self.data), json.dumps(self.request("/api/health")))
+            before = self.request("/api/state")
+            for headers in [{"X-Studio-Scope": "another"}, {"Sec-Fetch-Site": "same-origin"}]:
+                self.action("memory", dict(project="demo", title="避免串写", body="不应保存"),
+                            headers=headers, status=409)
+            self.assertEqual(before, self.request("/api/state", headers={"X-Studio-Scope":scope}))
+            def launch(directory, offline=True):
+                args = ["app.py", *(["--offline"] if offline else []), "--data", str(directory),
+                        "serve", "--port", str(self.port), "--open"]
+                with patch.object(sys, "argv", args):
+                    app.main()
+            with patch.object(app.webbrowser, "open") as open_tab:
+                with self.assertRaisesRegex(ValueError,"端口"):
+                    launch(self.root / "其他库")
+                with self.assertRaisesRegex(ValueError,"端口"):
+                    launch(self.data, False)
+                with patch.object(app, "scope", return_value="other-code"), self.assertRaisesRegex(ValueError,"端口"):
+                    launch(self.data)
+                open_tab.assert_not_called()
+                launch(self.data)
+                open_tab.assert_called_once_with(origin)
 
     def test_cli_feedback_review_and_export_restore(self):
         pid = self.call("project_create", title="隔离测试", episode="前篇", mode="production",

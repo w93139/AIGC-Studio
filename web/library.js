@@ -1,4 +1,5 @@
 // All records are rendered as text. Neither a skill nor a preference can run a tool.
+import {connectionPanel} from './connection.js'
 const library = {kind: '', query: '', id: null, pending: null}
 const kinds = {skill: 'Skill', knowledge: '知识'}
 const last = doc => doc.versions.at(-1)
@@ -231,6 +232,11 @@ function renderCatalog(box, ctx) {
   const groups = [...new Set(catalog.map(c => c.type))]
   const byType = type => catalog.filter(c => c.type === type)
   const settings = [['image','图像'], ['video','视频'], ['executor','执行器']]
+  const choices = (field,type) => {
+    const opts = byType(type),name=project?.prefs[field]
+    if(name&&!opts.some(c=>c.name===name))opts.unshift({name,type,unlisted:true})
+    return opts
+  }
   box.innerHTML = `
     <section class="panel lib-card">
       <div class="lib-heading">
@@ -241,8 +247,8 @@ function renderCatalog(box, ctx) {
         <form>
           <div class="lib-options">${settings.map(([field,type]) =>
             `<label>${type === '执行器' ? '执行器偏好' : type + '模型'}
-              <select name="${field}" required>${byType(type).map(c =>
-                `<option value="${esc(c.name)}" ${c.name === project.prefs[field] ? 'selected' : ''}>${esc(c.name)}${type === '执行器' && ['仅配置','未接入'].includes(c.status) ? ' · ' + c.status : ''}</option>`
+              <select name="${field}" required>${choices(field,type).map(c =>
+                `<option value="${esc(c.name)}" ${c.name === project.prefs[field] ? 'selected' : ''}>${esc(c.name)}${c.unlisted?' · 当前未声明':c.source==='mcp'?' · 本机声明':''}${type === '执行器' && ['仅配置','未接入'].includes(c.status) ? ' · ' + c.status : ''}</option>`
               ).join('')}</select>
             </label>`).join('')}
           </div>
@@ -252,6 +258,7 @@ function renderCatalog(box, ctx) {
           </div>
         </form>`}
     </section>
+    ${connectionPanel(ctx.data.connector,ctx)}
     <section class="panel lib-card lib-directory">
       <div class="lib-heading">
         <h3>能力目录</h3>

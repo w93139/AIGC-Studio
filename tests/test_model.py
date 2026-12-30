@@ -18,7 +18,7 @@ def remote(mode):
                 budget=40, spent=7, total=18, reserved=5, available=28,
                 episodes=[dict(id="E01", title="第一集", shots=[
                     dict(id="S01", title="第一镜", needs=[], reasons=[], jobs=["shot-1"])])],
-                jobs=[dict(key="shot-1", phase="done", review=None, decision=None)])
+                jobs=[dict(key="shot-1", phase="done", review=None, decision=None, revisionStamp="test-1")])
 
 
 class EditorialTests(TestCase):
@@ -135,7 +135,7 @@ class EditorialTests(TestCase):
             self.denied("episode_add", project=pid, title="第二集")
             self.denied("shot_add", project=pid, episode="E01", shot="S02", title="新镜")
             self.denied("job_add", **loc, key="private", assetType="scene", label="新版本")
-            params = dict(**loc, job="shot-1", note=mode, verdict="pass")
+            params = dict(**loc, job="shot-1", note=mode, verdict="pass", revisionStamp="test-1")
             if mode in ("legacy", "unknown"):
                 self.assertTrue(self.context(loc)["readonly"])
                 self.denied("feedback", **params)
@@ -153,6 +153,23 @@ class EditorialTests(TestCase):
         self.assertEqual(self.context(S1)["reviews"], [])
         self.snap["projects"].clear()
         self.denied("memory", project="qj-production", title="快照已离线", body="不能修改")
+
+    def test_external_feedback_requires_current_mode_and_an_identifiable_output(self):
+        p = model.find(self.snap["projects"], "qj-explore")
+        params = dict(**(S1 | {"project": p["id"]}), job="shot-1", note="保留取景",
+                      verdict="pass", revisionStamp="test-1")
+        item = p["jobs"][0]
+        item.update(artifactKnown=False, usable=False)
+        self.denied("feedback", **params)
+        self.assertNotIn(p["id"], self.data["annotations"])
+        item["artifactKnown"] = True
+        self.denied("feedback", **params, workflowMode="production")
+        self.assertNotIn(p["id"], self.data["annotations"])
+        self.write("feedback", **params, workflowMode="explore")
+        self.write("feedback", **params)
+        notes = self.data["annotations"][p["id"]]["feedback"]
+        self.assertEqual([note["workflowMode"] for note in notes], ["explore", "explore"])
+        self.assertNotIn("artifactKnown", notes[0])
 
     def test_success_approval_episode_scope_reuse_and_revocation(self):
         cid = self.nominate()
@@ -244,6 +261,35 @@ class EditorialTests(TestCase):
         self.assertEqual(checked['choices'][-1]['choice'],'reset')
         self.write('choice',actor='导演',**(params | {'choice':'reject'}))
         self.assertFalse(model.find(self.project()['jobs'],'board-2','key')['usable'])
+
+    def test_local_approval_rechecks_direct_and_transitive_refs_but_allows_reconsideration(self):
+        def choose(key, choice):
+            self.write("choice", actor="导演", project="demo", job=key, choice=choice, reason="核对本版")
+
+        def blocked(key):
+            before = deepcopy(self.data)
+            with self.assertRaisesRegex(ValueError, "上游"):
+                choose(key, "approve")
+            self.assertEqual(before, self.data)
+
+        choose("port", "reject")
+        blocked("board-1")
+        blocked("shot-1")
+        choose("shot-1", "reject")
+        blocked("shot-1")
+        choose("port", "approve")
+        choose("shot-1", "approve")
+        clip = model.find(self.project()["jobs"], "shot-1", "key")
+        self.assertEqual([x["choice"] for x in clip["choices"]], ["reject", "approve"])
+        self.assertTrue(clip["usable"])
+        self.write("job_add", **S1, key="port-new", label="场景修改", assetType="scene", revisionOf="port")
+        self.write("feedback", **S1, job="port-new", verdict="pass", note="已核对新版")
+        choose("shot-1", "reject")
+        blocked("board-1")
+        blocked("shot-1")
+        for j in model.find(self.data["projects"], "demo")["jobs"]:
+            self.assertNotIn("usable", j)
+            self.assertNotIn("reasons", j)
 
     def test_active_revision_dependencies_and_transitive_context(self):
         pid=self.write('project_create',mode='production',title='雨夜',episode='甲')

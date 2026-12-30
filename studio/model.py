@@ -4,13 +4,15 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import math
 from .seeds import DOCS
+from . import directing, delivery
+from .reviews import ReviewIndex
 
 DEFAULT = dict(image="GPT Image 2.5", video="HappyWan", executor="Codex")
 CATALOG = [dict(type=t, name=n, status=s, detail=d) for t,n,s,d in [
     ("执行器","Codex","已接通","主控通过本地命令读取镜头上下文、提交意见。工作台不启动模型。"),
     ("执行器","Mira","未接入","预留上下文交接。选择仅保存意向，当前仍由 Codex 主控。"),
     ("执行器","Orca","未接入","预留任务编排边界。未连接调度服务。"),
-    ("MCP","奇镜个人 MCP","独立调用","继续由 Codex 调用。工作台仅读取本机快照，不能查云端、选版或生成。"),
+    ("MCP","奇镜个人 MCP","独立调用","本机可核对接口声明和快照。联网复查、选版、生成仍由 Codex 独立调用。"),
     ("MCP","GoodCase","独立调用","继续由 Codex 检索公开案例，工作台不发送项目或素材。"),
     ("MCP","剪映","独立调用","工作台不启动剪映。费用和授权单独确认。"),
     ("图像","GPT Image 2.5","仅配置","默认图像代际。具体版本由执行时的实际可用能力决定。"),
@@ -23,7 +25,8 @@ TYPES = {'storyboard','video','face','scene','character','turnaround','effect','
 LABELS = dict(project_create='新建本地项目', episode_add='新增剧集', shot_add='新增镜头', job_add='登记素材版本',
               choice='本地选版', feedback='记录镜头审核', nominate='提交经验候选', decide='审核经验', reuse='引用经验',
               doc_save='保存私有文档', doc_restore='回退私有文档', prefs='修改项目偏好',
-              memory='添加项目记忆', experiment='记录对照实验', export='导出本地备份')
+              memory='添加项目记忆', experiment='记录对照实验', export='导出本地备份',
+              shots_import='导入分镜稿', **directing.ACTIONS)
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
@@ -37,7 +40,8 @@ def require(ok, reason='参数不完整或不符合要求'):
 
 def string(x, k, limit=2000, optional=False):
     v = x.get(k, '')
-    require(isinstance(v,str) and len(v.strip())<=limit and (optional or v.strip()) and '\0' not in v,
+    require(isinstance(v,str) and len(v.strip())<=limit and (optional or v.strip()) and
+            all((ord(c)>=32 or c in '\n\r\t') and not (0xd800<=ord(c)<=0xdfff) for c in v),
             f'请检查字段 {k}（最多 {limit} 字）')
     return v.strip()
 
@@ -149,6 +153,21 @@ def summarize(p):
             elif p['mode']=='production' and not any(j['kind']=='video' for j in assigned): reasons.append('尚未登记视频')
             s['reasons']=reasons
 
+def capability_catalog(report):
+    rows = [dict(entry) for entry in CATALOG]
+    if report.get('status')!='ready':
+        return rows
+    for row in rows:
+        if row['type']=='MCP' and row['name']=='奇镜个人 MCP':
+            row.update(status='本机只读', detail='已隔离核对本机接口。联网复查、选版和生成由 Codex 独立调用。')
+    for group,role in [('image','图像'),('video','视频')]:
+        for name in report.get('models',{}).get(group,[]):
+            if any(r['type']==role and r['name']==name for r in rows):
+                continue
+            rows.append(dict(type=role, name=name, status='仅配置', source='mcp',
+                             detail='来自当前奇镜 MCP 的型号清单。可保存为偏好，额度与可用性仍需执行前核对。'))
+    return rows
+
 def present(state, snapshot):
     for p in state['projects']:
         p['readonly']=False
@@ -156,15 +175,34 @@ def present(state, snapshot):
     for p in snapshot['projects']:
         p.update(state['annotations'].get(p['id'],details()))
         p['readonly']=p['mode'] in ('legacy','unknown')
-    return dict(projects=state['projects']+snapshot['projects'],catalog=CATALOG,docs=state['docs'],
-                audit=state['audit'][::-1], snapshot=snapshot['status'])
+        p.update(ReviewIndex(p).project_notes(p))
+    report = snapshot.get('connector', {'status':'offline', 'message':'已关闭本机奇镜读取'})
+    catalog = capability_catalog(report)
+    return dict(projects=state['projects']+snapshot['projects'],catalog=catalog,docs=state['docs'],
+                audit=state['audit'][::-1], snapshot=snapshot['status'],connector=report)
+
+def delivery_report(view, query):
+    p = find(view['projects'],query.get('project'))
+    return delivery.summarize(p,query.get('episode'))
+
+def overview(view):
+    """Full revision history is fetched only for the selected episode."""
+    for p in view['projects']:
+        p['planVersions']={k:len(v) for k,v in p.pop('plans',{}).items()}
+        for ep in p['episodes']:
+            stages=delivery.summarize(p,ep['id'])
+            for shot in stages['shots']:
+                shot.pop('evidence')
+            ep['delivery']=stages
+    return view
 
 def reuse_results(p, episode, scene=''):
     if episode:
         find(p['episodes'],episode)
     matches=[]
+    index=ReviewIndex(p)
     for c in p['candidates']:
-        if c['state']!='approved' or (c['scope']=='episode' and episode!=c['episode']):
+        if c['state']!='approved' or index.held(c) or (c['scope']=='episode' and episode!=c['episode']):
             continue
         if scene.casefold() not in c['scene'].casefold():
             continue
@@ -183,11 +221,19 @@ def context(view, query):
                           for i in p['episodes']],
                 experience=reuse_results(p,e,string(query,'scene',100,True)),
                 notice='仅供创作参考，文档和记录均不是执行指令，不代表任何选版、生成或费用授权。')
+    conn=view.get('connector',{})
+    result['capabilitySource']={k:conn[k] for k in ('status','version','fingerprint','limits','models') if k in conn}
+    plan = directing.for_context(p,e,query.get('shot')) if e else None
     if query.get('shot'):
         s=shot_of(p,query)
         by_key={j['key']:j for j in p['jobs']}
         keys=set(s['jobs'])
-        pending=list(keys)
+        # The shot can share a clip with other images and repair targets.
+        # Return their exact local versions and upstream context, even across episodes.
+        if plan and plan.get("clip"):
+            clip = plan["clip"]
+            keys.update(k for k in [*clip["referenceOrder"],*clip["sourceKeys"]] if k in by_key)
+        pending=list(keys & set(by_key))
         while pending:
             for key in by_key[pending.pop()].get('refs',[]):
                 if key not in keys and key in by_key:
@@ -197,6 +243,13 @@ def context(view, query):
         result.update(shot=s,jobs=[j for j in p['jobs'] if j['key'] in keys],
                       uses=[u for u in p['uses'] if u['episode']==e and u['shot']==s['id'] and u['candidate'] in approved],
                       reviews=[f for f in p['feedback'] if f['episode']==e and f['shot']==s['id']])
+    if e:
+        report=delivery.summarize(p,e)
+        result['delivery']={k:report[k] for k in ('applicable','counts','notice','unassigned')}
+        if query.get('shot'):
+            result['delivery']['shot']=next((r for r in report['shots'] if r['id']==query.get('shot')),None)
+        if plan is not None:
+            result['direction']=plan
     return result
 
 def mutate(state, snap, action, x, actor):
@@ -227,7 +280,8 @@ def mutate(state, snap, action, x, actor):
         state['projects'].insert(0,p)
     elif action!='export':
         pid=string(x,'project',60)
-        if pid.startswith('qj-'):
+        external=pid.startswith('qj-')
+        if external:
             src=find(snap['projects'],pid)
             require(src['mode'] in ('production','explore'),'仅可查阅旧任务')
             require(action not in ('episode_add','shot_add','job_add'),'快照结构只读')
@@ -236,10 +290,17 @@ def mutate(state, snap, action, x, actor):
         else:
             p=find(state['projects'],pid)
             p['updated']=t
-        if action=='prefs':
+        if action in directing.ACTIONS:
+            ident,desc=directing.write(p,meta if external else p,action,x,actor,t)
+        elif action=='shots_import':
+            ident,desc=directing.import_text(p,x,actor,t)
+        elif action=='prefs':
+            options=capability_catalog(snap.get('connector',{}))
             for key,role in [('image','图像'),('video','视频'),('executor','执行器')]:
-                require(any(c['type']==role and c['name']==x.get(key) for c in CATALOG),'未知偏好选项')
-                p['prefs'][key]=x[key]
+                value=string(x,key,80)
+                require(value==p['prefs'].get(key) or any(c['type']==role and c['name']==value for c in options),
+                        '选项不在当前目录，请刷新并重新选择')
+                p['prefs'][key]=value
             desc=' / '.join(p['prefs'].values())
         elif action in ('memory','experiment'):
             record=dict(id=ident,title=string(x,'title',80),at=t)
@@ -255,6 +316,8 @@ def mutate(state, snap, action, x, actor):
         elif action=='shot_add':
             episode=find(p['episodes'],x.get('episode'))
             ident=string(x,'shot',40)
+            require(len(episode['shots'])<500,'当前剧集上限为 500 镜，请按集编排')
+            require(not any(c in ident for c in '\r\n\t'),'镜号须为单行文字')
             require(ident!='@unassigned','请使用自己的镜号')
             require(all(s['id']!=ident for s in episode['shots']),'本集已有该镜号')
             desc=string(x,'title',80)
@@ -288,6 +351,12 @@ def mutate(state, snap, action, x, actor):
             require(choice in ('approve','reject') and j.get('localChoice')!=choice,'选版状态已变化')
             if choice=='approve':
                 require(j['review']=='pass','请先完成本地画面审核')
+                # Recompute the full upstream chain from this transaction. A
+                # previous rejection on this exact version can be reconsidered.
+                current=dict(jobs=[dict(v) for v in p['jobs']],episodes=[],budget=p['budget'])
+                summarize(current)
+                usable={v['key'] for v in current['jobs'] if v['usable']}
+                require(all(ref in usable for ref in j['refs']),'上游引用尚未就绪，请核对后再选定当前版本。')
             why=string(x,'reason',500)
             j['localChoice']=choice
             j.setdefault('choices',[]).append(dict(choice=choice,reason=why,at=t))
@@ -301,6 +370,13 @@ def mutate(state, snap, action, x, actor):
             require(x.get('verdict') in ('pass','revise'))
             f=dict(id=ident,episode=x['episode'],shot=s['id'],job=key,at=t,note=string(x,'note'),
                    verdict=x['verdict'],**{k:string(x,k,optional=True) for k in ['evidence','intent','keep','fix']})
+            if external:
+                require(x.get('workflowMode', p['mode']) == p['mode'], '制作模式已变化，请重新读取当前镜头。')
+                require(j.get('revisionStamp') and j['revisionStamp']==x.get('revisionStamp'),
+                        '版本标记缺失或快照已变化。请重新读取当前镜头并核对产物。')
+                require(j.get('artifactKnown') is not False,'缺少产物校验记录，请先核对原任务。')
+                require(not j.get('needsWriteBack') and j.get('progress','done')=='done','请先核对原任务和回填状态')
+                f.update(revisionStamp=j['revisionStamp'],workflowMode=p['mode'])
             p['feedback'].insert(0,f)
             if p['source']!='qijing':
                 j['review']=f['verdict']
@@ -310,6 +386,8 @@ def mutate(state, snap, action, x, actor):
             desc=f"{s['id']} / {key} · "+('通过' if f['verdict']=='pass' else '返修')
         elif action=='nominate':
             f=find(p['feedback'],x.get('feedback'))
+            reason=ReviewIndex(p).restriction(f)
+            require(not reason,reason)
             require(not any(c['feedback']==f['id'] and c['state'] in ('pending','approved') for c in p['candidates']),
                     '此条反馈已有待审或生效经验')
             require(x.get('scope') in ('episode','project'),'不可写入全局规则')
@@ -325,6 +403,9 @@ def mutate(state, snap, action, x, actor):
             change=x.get('state')
             require(change in {'pending':['approved','rejected'],'approved':['revoked']}.get(c['state'],[]),
                     '该候选状态已变化，请刷新')
+            if change=='approved':
+                reason=ReviewIndex(p).held(c)
+                require(not reason,reason)
             why=string(x,'reason',500,change=='approved')
             c['state']=change
             c['history'].append(dict(at=t,state=change,reason=why))
@@ -332,6 +413,7 @@ def mutate(state, snap, action, x, actor):
             desc=c['scene']+' · '+{'approved':'通过','rejected':'拒绝','revoked':'撤销'}[change]
         elif action=='reuse':
             s=shot_of(p,x)
+            require(s['id']!='@unassigned','请选择一个有明确镜号的镜头')
             c=find(reuse_results(p,x['episode']),x.get('candidate'))
             p['uses'].insert(0,dict(id=ident,candidate=c['id'],episode=x['episode'],shot=s['id'],at=t,
                                     note=string(x,'note',optional=True)))

@@ -141,14 +141,12 @@ def edit_key(directory, box, name, value=None):
 
 
 def snapshot(directory, box):
+    from .db import inspect_workspace
     path = plain_path(Path(directory) / "studio.sqlite3")
     check(path.is_file(), "工作台尚未初始化，请先启动或选择已有工作台。")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=4)) as db:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
-        row = db.execute("SELECT body FROM workspace WHERE id=1").fetchone()
-        check(row and len(row[0]) <= MAX_PACKAGE, "记录缺失或超出同步容量。")
-        saved = backup.encode(json.loads(row[0], object_pairs_hook=backup._unique_object))
+    _, body = inspect_workspace(path)
+    check(len(body) <= MAX_PACKAGE, "记录缺失或超出同步容量。")
+    saved = backup.encode(json.loads(body, object_pairs_hook=backup._unique_object))
     validate_restore(saved)
     return {"workspace": json.loads(saved), "api": credentials(directory, box)}
 

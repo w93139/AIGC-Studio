@@ -9,15 +9,17 @@ import sqlite3
 import stat
 from collections import Counter
 from contextlib import closing
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+
+from . import connector
 
 
 DEFAULT_DB = Path.home() / "Library/Application Support/QijingPersonal/v2/canvas.sqlite"
 MODELS = {
-    "GPT-Image-2.5 Flare", "GPT-Image-2.5 Sunburst",
-    "GPT-Image-2.6 Flare", "GPT-Image-2.6 Sunburst",
-    "HappyWan", "Seedance 2.5", "Seedance 2.5 超分1080p", "Seedance 2.0", "Seedance 2.0 fast",
+    "image": {"GPT-Image-2.5 Flare", "GPT-Image-2.5 Sunburst", "GPT-Image-2.6 Flare", "GPT-Image-2.6 Sunburst"},
+    "video": {"HappyWan", "Seedance 2.5", "Seedance 2.5 超分1080p", "Seedance 2.0", "Seedance 2.0 fast"},
 }
 BASE = {"face", "character", "turnaround", "scene", "prop", "effect"}
 TYPES = BASE | {"storyboard", "expression", "scene_view"}
@@ -28,7 +30,10 @@ PHASES = {
 }
 SENSITIVE = re.compile(
     r"(?:[a-z]+://|www\.|/Users/|/home/|[\w.+-]+@[\w.-]+|\bBearer\b|"
-    r"(?:api[_-]?key|token|cookie|authorization|password|密钥|口令|账号)\s*[:=：]|"
+    # Match absolute paths at a boundary, not "references/private/var/shot.md".
+    r"(?<![\w./-])(?:~/|/private/(?:var|tmp)/|/var/folders/|/tmp/)|"
+    r"""(?:api[_ -]?key|access[_ -]?key|token|cookie|authorization|password|密钥|口令|账号|密码|令牌)["'”’]?\s*[:=：]|"""
+    r"""secret["'”’]\s*[:=：]|"""
     r"sk-[\w-]{10,}|[A-Za-z0-9_-]{36,}|(?<!\d)1[3-9]\d{9}(?!\d))", re.I
 )
 
@@ -53,9 +58,27 @@ def _key(value):
     return value
 
 
+def _episode_alias(value):
+    # A run can be scoped to an existing episode without carrying its title.
+    # Keep a stable local reference, never display the platform identifier.
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", value):
+        return "ep-" + _digest("episode:" + value)
+    return None
+
+
 def _amount(value):
     if type(value) in (int, float) and math.isfinite(value) and value >= 0:
         return value
+    return None
+
+
+def _date(value):
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", value):
+        try:
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return value
+        except ValueError:
+            pass
     return None
 
 
@@ -79,22 +102,74 @@ def _display(value):
         return None
 
 
-def _credits(run, jobs):
-    """Mirror generate.mjs budgetUsage and keep actual receipts distinct from estimates."""
-    budget = _amount(run.get("budget"))
-    total = _amount((run.get("usage") or {}).get("totalCredits"))
-    initial = _amount(run.get("initial"))
+def _projection(raw, mode, index):
+    """The only payload sent to the offline MCP. Identifiers are row numbers."""
+    jobs = []
+    for position, src in enumerate(raw["jobs"]):
+        phase = src.get("phase")
+        line = dict(key=f"v{position}", phase=phase if phase in PHASES else "unknown",
+                    reserve=_amount(src.get("reserve")), estimated=_amount(src.get("estimated")))
+        receipt = src.get("settlement")
+        if receipt is not None:
+            terminal = receipt.get("phase") if isinstance(receipt, dict) else None
+            if (terminal not in ("done", "failed") or phase == "retired"
+                    or phase in ("done", "failed") and phase != terminal):
+                terminal = "unknown"
+            line["settlement"] = dict(phase=terminal)
+        if src.get("sourceHash"):
+            line.update(sourceHash="present", upscaleEstimate=_amount(src.get("upscaleEstimate", 0)))
+        if src.get("chargedCancellation") is True:
+            line["chargedCancellation"] = True
+        jobs.append(line)
+    return dict(id=f"p{index}", workflowMode=mode, jobs=jobs,
+                budget=_amount(raw.get("budget")), initial=_amount(raw.get("initial")),
+                usage=dict(totalCredits=_amount((raw.get("usage") or {}).get("totalCredits"))))
+
+
+def _charge(job):
+    """Conservative fallback for older, unavailable or schema-changed installs."""
+    paid = job.get("settlement", {}).get("phase")
+    if paid == "unknown":
+        return None
+    if paid == "done" or job["phase"] == "done" or paid == "failed" and job.get("chargedCancellation"):
+        return job["estimated"]
+    if paid == "failed" and job.get("sourceHash"):
+        estimate, upscale = job["estimated"], job["upscaleEstimate"]
+        return None if None in (estimate, upscale) else max(0, estimate - upscale)
+    return 0
+
+
+def _held(job):
+    if job.get("settlement", {}).get("phase") == "unknown":
+        return None
+    return 0 if "settlement" in job or job["phase"] in ("done", "retired") else job["reserve"]
+
+
+def _credits(run):
+    budget, total, initial = run["budget"], run["usage"]["totalCredits"], run["initial"]
     delta = None if None in (total, initial) else total - initial
-    estimated = _sum(j["estimated"] for j in jobs if j["phase"] == "done")
-    reserved = _sum(j["reserve"] for j in jobs if j["phase"] not in ("done", "retired"))
+    estimated = _sum(_charge(j) for j in run["jobs"])
+    reserved = _sum(_held(j) for j in run["jobs"])
     spent = None if None in (delta, estimated) else max(0, delta, estimated)
     available = None if None in (budget, spent, reserved) else budget - spent - reserved
     amounts = dict(budget=budget, total=total, sinceOpen=delta, settled=estimated,
                    spent=spent, reserved=reserved, available=available)
-    return {k: _display(v) for k, v in amounts.items()}
+    shown = {k: _display(v) for k, v in amounts.items()}
+    return dict(**shown, costSource="unknown" if None in (shown["spent"], shown["reserved"]) else "snapshot",
+                costMismatch=False)
 
 
-def _jobs(raw, plan, mode):
+def _revision_stamp(src, review, choice):
+    """A private change detector, independent of fees, prompts, quotes and notes."""
+    keys = ("key", "nodeId", "episodeId", "source", "outputHash", "sourceHash", "refHash", "signature",
+            "refs", "task", "requestId", "upscaleTask", "completed", "revisionOf")
+    parts = [[src.get(k) for k in keys],
+             [review.get(k) for k in ("reviewId", "decision", "outputHash", "at")],
+             [choice.get(k) for k in ("decisionId", "reviewId", "decision", "outputHash", "replacement", "at")]]
+    return _digest(json.dumps(parts, sort_keys=True, separators=(",", ":")))
+
+
+def _jobs(raw, plan, mode, inputs):
     # Node IDs, media URLs, prompts, receipts and reviewer text stay behind this boundary.
     nodes, keys = {}, {}
     for src in raw:
@@ -105,23 +180,46 @@ def _jobs(raw, plan, mode):
         keys[key] = src
         if node:
             nodes[node] = key
-    parents = {_key(j["revisionOf"]) for j in raw
-               if j.get("revisionOf") and j.get("phase") not in ("failed", "retired")}
+    parents = {_key(j["revisionOf"]) for j, line in zip(raw, inputs)
+               if j.get("revisionOf") and line.get("settlement", {}).get("phase", line["phase"]) not in ("failed", "retired")}
     by_key = {}
-    for key, src in keys.items():
-        phase = src.get("phase")
-        phase = phase if phase in PHASES else "unknown"
+    for (key, src), line in zip(keys.items(), inputs):
+        phase = line["phase"]
+        terminal = line.get("settlement", {}).get("phase")
+        pending_write = terminal in ("done", "failed") and phase not in ("done", "failed")
         kind = src.get("kind")
         asset = src.get("assetType")
+        imported = src.get("source") == "upload"
         model = (src.get("spec") or {}).get("model")
         review = src.get("review") or {}
         choice = src.get("userDecision") or {}
         verdict, decision = review.get("decision"), choice.get("decision")
+        output = src.get("outputHash")
+        artifact_known = isinstance(output, str) and bool(output.strip())
         reasons = [PHASES[phase]] if phase != "done" else []
+        if terminal == "unknown":
+            reasons = ["结算状态不兼容，需由奇镜核对"]
+        elif pending_write:
+            reasons = ["队列已完成，等待画布回填" if terminal == "done" else "队列已失败，等待画布回填"]
+        elif terminal == "failed":
+            reasons = ["任务失败，预留已释放"]
+        if terminal == "failed" and line.get("chargedCancellation"):
+            reasons.append("取消可能计费，已计入估算")
+        elif terminal == "failed" and line.get("sourceHash"):
+            reasons.append("超分未完成，已保留底片估算")
         if kind not in ("image", "video") or (asset and asset not in TYPES):
             reasons.append("素材类型未知")
+        # Older reviews can omit the artifact digest. If present it must refer
+        # to this exact output. Never expose the digest in the presentation.
+        if "outputHash" in review and (not artifact_known or review["outputHash"] != output):
+            reasons.append("画面审核与当前产物不匹配，请先核对")
+            verdict = None
+        elif review and verdict not in ("pass", "revise"):
+            reasons.append("画面审核状态未知，请先核对")
+        if not artifact_known or phase != "done" or terminal == "unknown":
+            verdict = None
         if phase == "done":
-            if not src.get("outputHash"):
+            if not artifact_known:
                 reasons.append("缺少产物校验记录")
             if verdict != "pass":
                 reasons.append("需返修" if verdict == "revise" else "待画面审核")
@@ -129,12 +227,19 @@ def _jobs(raw, plan, mode):
             kind == "video" and plan.get("pilotShot") and src.get("shotId") == plan["pilotShot"]))
         if decision in ("reject", "superseded"):
             reasons.append("用户已否决" if decision == "reject" else "已被其他版本替代")
+        elif decision == "approve" and (phase != "done" or terminal == "unknown"):
+            # The queue state is already the decisive blocker.
+            decision = None
+        elif choice and decision != "approve":
+            reasons.append("选版状态未知，请先核对")
         elif decision == "approve" and not (
-            choice.get("outputHash") and choice.get("outputHash") == src.get("outputHash")
-            and review.get("reviewId") and choice.get("reviewId") == review.get("reviewId")
+            artifact_known and choice.get("outputHash") == output
+            and isinstance(review.get("reviewId"), str) and review["reviewId"].strip()
+            and choice.get("reviewId") == review["reviewId"]
             and verdict == "pass"
         ):
             reasons.append("选版与当前审核或产物不匹配")
+            decision = None
         elif requires_choice and phase == "done" and decision != "approve":
             reasons.append("等待用户选版")
         if mode == "unknown" or (mode == "production" and not (plan.get("shots") and plan.get("assets"))):
@@ -151,15 +256,19 @@ def _jobs(raw, plan, mode):
         by_key[key] = {
             "key": key, "kind": kind if kind in ("image", "video") else "unknown",
             "label": _label(src.get("label"), key), "phase": phase,
-            "model": model if model in MODELS else None,
+            "progress": terminal or phase, "needsWriteBack": pending_write, "checkedAt": _date(src.get("checkedAt")),
+            # A user-supplied image may carry an internal placeholder model.
+            "imported": imported, "model": model if not imported and model in MODELS.get(kind, ()) else None,
+            "revisionStamp": _revision_stamp(src, review, choice), "artifactKnown": artifact_known,
             "assetType": asset if asset in TYPES else None,
             "assetId": _key(src["assetId"]) if src.get("assetId") else None,
             "shotId": _key(src["shotId"]) if src.get("shotId") else None,
+            "episodeScope": _episode_alias(src.get("episodeId")),
             "review": verdict if verdict in ("pass", "revise") else None,
             "decision": decision if decision in ("approve", "reject", "superseded") else None,
             "revisionOf": original, "refs": refs, "reasons": reasons,
             "active": key not in parents and phase != "retired" and decision != "superseded",
-            "estimated": _amount(src.get("estimated")), "reserve": _amount(src.get("reserve")),
+            "estimated": line["estimated"], "reserve": _held(line),
         }
     return by_key
 
@@ -203,6 +312,11 @@ def _dependencies(by_key, shots, plan):
                 reasons.append("引用未能匹配本机版本")
             elif not check(ref):
                 reasons.append(f"上游 {ref} 未就绪")
+        if refs:
+            # Include exact upstream versions in reference order, even for a
+            # downstream node whose ID, key and output have stayed the same.
+            job["revisionStamp"] = _digest(job["revisionStamp"] + "|" +
+                                           "|".join(ref.get("revisionStamp", "-") for ref in refs))
         if plan:
             shot = job["shotId"]
             asset_id = job["assetId"]
@@ -241,9 +355,14 @@ def _dependencies(by_key, shots, plan):
         check(key)
 
 
-def _episode(by_key, shots, pilot):
+def _episode(by_key, shots, pilot, scope=None):
     groups, grouped = [], set()
-    for shot, needs in shots.items():
+    # Preserve explicit historical shot tags even when no formal plan survives.
+    # A shared upstream asset may have its own episode marker. That provenance
+    # is descriptive; it does not override the actual reference graph.
+    tagged = dict.fromkeys(j["shotId"] for j in by_key.values() if j["shotId"])
+    for shot in dict.fromkeys((*shots, *tagged)):
+        needs = shots.get(shot, [])
         # Include planned alternatives plus the actual transitive references.
         related = {key for key, j in by_key.items()
                    if j["shotId"] == shot or any(_matches(j, n) for n in needs)}
@@ -257,22 +376,26 @@ def _episode(by_key, shots, pilot):
         grouped.update(related)
         reasons = [f"缺少可用资产 {n[0]}" for n in needs
                    if not any(j["usable"] and _matches(j, n) for j in selected)]
-        if pilot and pilot != shot and not any(j["shotId"] == pilot and j["kind"] == "video" and j["usable"]
-                                               for j in by_key.values()):
-            reasons.append(f"样片 {pilot} 待审核或选版")
-        if not any(j["shotId"] == shot and j["assetType"] == "storyboard" and j["usable"] for j in selected):
-            reasons.append("本镜分镜尚未就绪")
-        if not any(j["shotId"] == shot and j["kind"] == "video" and j["usable"] for j in selected):
-            reasons.append("本镜视频尚未就绪")
+        if shot in shots:
+            if pilot and pilot != shot and not any(j["shotId"] == pilot and j["kind"] == "video" and j["usable"]
+                                                   for j in by_key.values()):
+                reasons.append(f"样片 {pilot} 待审核或选版")
+            ready = [j for j in selected if j["shotId"] == shot and j["usable"]]
+            if not any(j["assetType"] == "storyboard" for j in ready):
+                reasons.append("本镜分镜尚未就绪")
+            if not any(j["kind"] == "video" for j in ready):
+                reasons.append("本镜视频尚未就绪")
+        else:
+            reasons = list(dict.fromkeys(reason for j in selected if j["active"] for reason in j["reasons"]))
         groups.append(dict(id=shot, title=shot, needs=[n[0] for n in needs], reasons=reasons,
                            jobs=[j["key"] for j in selected]))
     rest = [key for key in by_key if key not in grouped]
     if rest or not groups:
         groups.append(dict(id="@unassigned", title="未标镜号", needs=[], reasons=["无对应镜号，保留原始版本关系"], jobs=rest))
-    return {"id": "unassigned", "title": "未标剧集", "shots": groups}
+    return {"id": scope or "unassigned", "title": "奇镜分集 · " + scope[3:9] if scope else "未标剧集", "shots": groups}
 
 
-def _project(identity, raw):
+def _project(identity, raw, index=0):
     if not isinstance(identity, str) or not identity or raw.get("id") != identity or not isinstance(raw.get("jobs"), list):
         raise ValueError("记录格式不匹配")
     mode = raw.get("workflowMode", "legacy")
@@ -281,7 +404,8 @@ def _project(identity, raw):
     plan = (raw.get("plan") or {}) if mode == "production" else {}
     shots = _requirements(plan)
     pilot = _key(plan["pilotShot"]) if plan.get("pilotShot") else None
-    by_key = _jobs(raw["jobs"], plan, mode)
+    row = _projection(raw, mode, index)
+    by_key = _jobs(raw["jobs"], plan, mode, row["jobs"])
     _dependencies(by_key, shots, plan)
     jobs = list(by_key.values())
     updated = raw.get("updated")
@@ -289,10 +413,36 @@ def _project(identity, raw):
     return {
         "id": "qj-" + _digest(identity), "title": _label(raw.get("title"), "未命名任务"),
         "mode": mode, "source": "qijing", "pilotShot": pilot,
-        "updated": updated if isinstance(updated, str) and re.fullmatch(r"[0-9TZ:.+-]{10,35}", updated) else None,
+        "updated": _date(updated), "lastChecked": _date(raw.get("lastChecked")),
         "state": state if state in ("creating", "opening", "open") else "unknown",
-        "jobs": jobs, "episodes": [_episode(by_key, shots, pilot)], **_credits(raw, jobs),
-    }
+        "jobs": jobs, "episodes": [_episode(by_key, shots, pilot, _episode_alias(raw.get("episodeId")))], **_credits(row),
+    }, row
+
+
+def _link(rows, projects, models):
+    """Prefer verified native calculations. Never treat null receipts as numeric zeros."""
+    report, charges = connector.discover(rows)
+    if report["status"] != "ready":
+        return report
+    known = {(kind, _digest(n)): n for kind, names in report["models"].items() for n in names}
+    for job, name_hash in models:
+        job["model"] = known.get((job["kind"], name_hash))
+    counts = report["costs"]
+    for project, row, (spent, reserved) in zip(projects, rows, charges):
+        if project["costSource"] == "unknown":
+            continue
+        a, b = _display(spent), _display(reserved)
+        counts["checked"] += 1
+        # The unfiltered history includes every receipt and outstanding hold.
+        # Compare both floors at the same precision as the installed client.
+        if a < project["spent"] or b < project["reserved"]:
+            report.update(status="limited", message="部分项目的复算结果低于本机账单、已结算金额或未结预留，已为这些项目保留快照估算")
+            continue
+        mismatch = (project["spent"], project["reserved"]) != (a, b)
+        counts["adjusted" if mismatch else "matches"] += 1
+        available = None if row["budget"] is None else _display(row["budget"] - spent - reserved)
+        project.update(spent=a, reserved=b, available=available, costSource="mcp", costMismatch=mismatch)
+    return report
 
 
 def _stamp(path):
@@ -311,8 +461,11 @@ def _stamp(path):
 
 def read(path=None):
     """Return allowlisted presentation data only. Errors never expose paths or raw rows."""
+    live = path is None
     path = Path(path or DEFAULT_DB).absolute()
-    projects, skipped = [], 0
+    projects, rows, models, skipped = [], [], [], 0
+    def empty(message):
+        return {"status": message, "projects": [], "connector": _link([], [], []) if live else connector.offline()}
     try:
         before = _stamp(path)
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)) as db:
@@ -325,18 +478,29 @@ def read(path=None):
                 raise sqlite3.DatabaseError
             for identity, data in db.execute("SELECT id, data FROM runs ORDER BY seq DESC"):
                 try:
-                    projects.append(_project(identity, json.loads(data)))
+                    raw = json.loads(data)
+                    project, row = _project(identity, raw, len(rows))
+                    # Match unknown names against tools/list without disclosing them to the adapter.
+                    for src, job in zip(raw["jobs"], project["jobs"]):
+                        model = (src.get("spec") or {}).get("model")
+                        if not job["imported"] and not job["model"] and isinstance(model, str) and len(model) <= 60:
+                            models.append((job, _digest(model)))
+                    projects.append(project)
+                    rows.append(row)
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
                     skipped += 1
         if before != _stamp(path):
             raise BlockingIOError
+        report = _link(rows, projects, models) if live else connector.offline()
+        if live and before != _stamp(path):
+            raise BlockingIOError
     except FileNotFoundError:
-        return {"status": "未找到本机奇镜记录", "projects": []}
+        return empty("未找到本机奇镜记录")
     except BlockingIOError:
-        return {"status": "检测到日志或快照变化，暂不读取，请稍后刷新", "projects": []}
+        return empty("检测到日志或快照变化，暂不读取，请稍后刷新")
     except (sqlite3.Error, OSError):
-        return {"status": "奇镜快照不可读或格式不兼容", "projects": []}
+        return empty("奇镜快照不可读或格式不兼容")
     message = f"本机只读快照 · {len(projects)} 个任务 · 未查询云端"
     if skipped:
         message += f" · 跳过 {skipped} 条异常记录"
-    return {"status": message, "projects": projects}
+    return {"status": message, "projects": projects, "connector": report}
